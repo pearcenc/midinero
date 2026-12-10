@@ -54,9 +54,9 @@ on x64/ARM64. The runner enforces seven days of age and verifies cached bytes
 on every invocation. Downloads are verified before execution and cached under
 `${XDG_CACHE_HOME:-~/.cache}/midinero/osv-scanner`; unsupported hosts fail.
 
-While GitHub Actions is paused, run `make supply-chain` locally. When
-enabled, the supply-chain workflow supports manual runs and audits current
-`main` daily at 09:23 UTC. A clean scan is evidence only for its execution
+Run `make supply-chain` to audit a local checkout. The GitHub Actions
+supply-chain workflow supports manual runs and audits current `main` daily
+at 09:23 UTC. A clean scan is evidence only for its execution
 date, which is why the daily run exists: new advisories can affect unchanged
 lockfiles.
 
@@ -407,8 +407,9 @@ requires app/installer Authenticode signing, timestamping and signature checks
 
 ## Container release publishing
 
-Automated publishing is paused with GitHub Actions. When enabled, Linux jobs use GitHub-hosted Ubuntu. The [native desktop workflow](../.github/workflows-disabled/native-build.yml)
-uses GitHub-hosted macOS ARM64 and Windows x64 runners.
+Linux jobs use GitHub-hosted Ubuntu. The
+[native desktop workflow](../.github/workflows/native-build.yml) uses
+GitHub-hosted macOS ARM64 and Windows x64 runners.
 Container builds wait for the supply-chain, application and both native gates.
 GitHub-owned actions use full commit SHAs. CI verifies the pinned uv archive
 against its SHA-256 digest before extraction and installs the pinned pnpm

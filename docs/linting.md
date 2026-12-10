@@ -1,9 +1,9 @@
 # Linting
 
 This document is the authoritative linting/formatting/type-checking standard for
-the `midinero` repository. Run the [local gates](#local-gates) while GitHub
-Actions is paused. The `backend`, `frontend`, and `desktop-static` jobs in
-`.github/workflows-disabled/ci.yml` define the checks for when CI resumes.
+the `midinero` repository. Run the [local gates](#local-gates) before pushing.
+The `backend`, `frontend`, and `desktop-static` jobs in
+`.github/workflows/ci.yml` enforce these checks in GitHub Actions.
 
 ## Backend: ruff
 
@@ -189,7 +189,7 @@ be older than the repository's Python 3.14 syntax and is not the application
 toolchain.
 
 Application, browser, supply-chain, desktop-static and container jobs run on
-GitHub-hosted Ubuntu. The [native desktop workflow](../.github/workflows-disabled/native-build.yml)
+GitHub-hosted Ubuntu. The [native desktop workflow](../.github/workflows/native-build.yml)
 uses the GitHub-hosted `macos-26` (ARM64) and `windows-2025` (x64) images.
 The native jobs install locked dependencies and build host-specific
 payloads and bundles.
@@ -204,7 +204,7 @@ GHCR; an image archive, checksum and digest instructions are uploaded to the
 GitHub Release. Pushes to `main` publish the checked image with commit-SHA and
 moving `main` tags and record its digest in the workflow summary. PR builds do
 not publish. Only superseded pull-request runs are cancelled. Native jobs use
-per-ref concurrency; the Grey controller supplies the cross-repository one-VM
-limit. Container PR checks use per-ref concurrency, while `main` and release
+per-ref concurrency. Container PR checks use per-ref concurrency, while
+`main` and release
 publication share one non-cancelling group. See
 [the container instructions](../README.md#the-container-image).

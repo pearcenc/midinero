@@ -728,7 +728,7 @@ builds the web-server container.
 
 ## CI
 
-The paused CI definition at `.github/workflows-disabled/ci.yml` uses no
+The CI definition at `.github/workflows/ci.yml` uses no
 service containers. Each database-backed job creates its own disposable file.
 
 - **Backend** — lint, format, mypy, the sandbox tests, then

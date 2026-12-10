@@ -15,7 +15,7 @@ deploy/      the container entrypoint
 docs/        the canonical engineering guideline documents
 issues/      one file per feature/story/bug (see docs/issue-tracking.md)
 scripts/     repo-wide gate scripts (lockfile, cooldown, tests, docs checks)
-.github/     GitHub Actions definitions (temporarily paused)
+.github/     GitHub Actions definitions
 Dockerfile   the web-server image, built in CI and published on main and GitHub Releases
 ```
 
@@ -389,7 +389,7 @@ installing under a temporary path. It uses a disposable SQLite file and a launch
 and privacy-setting persistence through upgrade, and checks uninstall keeps the
 data file byte-for-byte. Failed checks retain their evidence directory.
 The runner enables noninteractive Corepack bootstrap for a fresh harness profile.
-When enabled, CI repeats the native bundle check and isolated install → upgrade → uninstall
+CI repeats the native bundle check and isolated install → upgrade → uninstall
 lifecycle on GitHub-hosted Windows x64 for pull requests, `main`, and published releases.
 
 **Windows signing policy.** These unsigned builds are for local engineering
@@ -426,23 +426,17 @@ is resolved from the committed lockfiles (`uv sync --frozen`,
 `pnpm install --frozen-lockfile`) and every base image is pinned by digest, so
 the same commit produces an image with the same contents.
 
-The workflow definitions live under `.github/workflows-disabled/`, so checks
-run locally. Use `make all` on macOS for the local gates, or the shared command
-above on either native host. To validate the paused workflows with actionlint, copy
-the three YAML files into `.github/workflows/` in a temporary checkout and run
-`actionlint` from that checkout root so it can resolve reusable workflows.
-To restore CI, move the three YAML files back to `.github/workflows/`.
-After restoring it, run CI on a pull request and verify the Ubuntu, macOS
-and Windows jobs. Check publishing when a main push and a published release
-exercise those jobs.
+The workflow definitions live under `.github/workflows/`. Use `make all` on
+macOS for the local gates, or the shared command above on either native host.
+Run `actionlint` from the checkout root to validate the workflow definitions.
 
-When enabled, CI builds and checks the Linux amd64 container after the supply-chain,
+CI builds and checks the Linux amd64 container after the supply-chain,
 application, browser and native desktop gates pass. Linux runs on GitHub-hosted
-Ubuntu. The [native desktop workflow](.github/workflows-disabled/native-build.yml) uses
+Ubuntu. The [native desktop workflow](.github/workflows/native-build.yml) uses
 GitHub-hosted macOS ARM64 and Windows x64 runners. Linux runs desktop source
 lint, format and type checks.
 
-When CI is enabled, each push to `main` publishes the checked image to
+Each push to `main` publishes the checked image to
 `ghcr.io/<owner>/<repository>:main` and `:<commit-sha>`, after all CI gates pass.
 The workflow summary records the registry digest for pinning and rollback.
 
