@@ -25,7 +25,7 @@ deploy/        what runs the published image: the container entrypoint
 docs/          the engineering guideline documents, incl. docs/issue-tracking.md
 issues/        one file per item (feature/story/bug); type/importance/state in the filename
 scripts/       repo-wide gate scripts (lockfile, cooldown, tests, docs)
-.github/       GitHub Actions definitions (temporarily paused)
+.github/       GitHub Actions definitions
 Dockerfile     the deployment image: API + built frontend + decoder in one process
 ```
 
@@ -33,8 +33,8 @@ Dockerfile     the deployment image: API + built frontend + decoder in one proce
 
 The engineering standards below govern how **all** code in this monorepo is
 written, tested, linted, and kept secure. They are enforced by `scripts/` and
-the CI definition (`.github/workflows-disabled/ci.yml`) and are normative.
-While GitHub Actions is paused, run the gates locally. Keep them in one piece — `scripts/check-docs.py`
+the CI definition (`.github/workflows/ci.yml`) and are normative.
+Run the local gates before pushing. Keep them in one piece — `scripts/check-docs.py`
 fails if any required section goes missing.
 
 Quick start is in [`README.md`](README.md). A couple of setup notes:
