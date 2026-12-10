@@ -422,7 +422,7 @@ test('an old file is backed up before its upgrade, restored without one', async 
   try {
     await choose(app, 'file-open', old)
     await servingFile(app, old)
-    const folder = join(APP_DIR, 'backups', backupSubfolder(realpathSync(old)))
+    const folder = join(APP_DIR, 'backups', backupSubfolder(realpathSync.native(old)))
     const [upgrade] = readdirSync(folder)
     expect(upgrade).toMatch(/^old before upgrade \d{8}-\d{6}\.test\.db$/)
     expect(readFileSync(join(folder, upgrade)).length).toBeGreaterThan(0)
@@ -454,7 +454,7 @@ test('an old file is backed up before its upgrade, restored without one', async 
     await choose(app, 'file-new', books)
     await servingFile(app, books)
     expect(
-      existsSync(join(APP_DIR, 'backups', backupSubfolder(realpathSync(books)))),
+      existsSync(join(APP_DIR, 'backups', backupSubfolder(realpathSync.native(books)))),
     ).toBe(false)
   } finally {
     await app.close()

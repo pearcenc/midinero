@@ -314,7 +314,8 @@ const sidecars = (path: string) =>
 test('new, open, recent and relaunch keep each file and its data', async () => {
   const b = file('b.test.db')
   const c = file('c.test.db')
-  let { app, page } = await launch()
+  const timezone = 'Etc/UTC'
+  let { app, page } = await launch({ TZ: timezone })
   try {
     await choose(app, 'file-new', b)
     await servingFile(app, b)
@@ -326,7 +327,7 @@ test('new, open, recent and relaunch keep each file and its data', async () => {
         await desktopRequest(page, 'GET', `${origin}/api/settings/application`)
       ).json()
     ).settings.find((s: { name: string }) => s.name === 'local_timezone').value
-    expect(zone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
+    expect(zone).toBe(timezone)
     await addAccount(page, app, 'Synthetic B')
 
     await choose(app, 'file-new', c)

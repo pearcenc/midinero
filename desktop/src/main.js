@@ -173,7 +173,8 @@ function databaseDirectory() {
 /** @param {string} path */
 function real(path) {
   try {
-    return realpathSync(path)
+    // The native resolver expands Windows short names like Python Path.resolve().
+    return realpathSync.native(path)
   } catch {
     return resolve(path)
   }
