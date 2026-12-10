@@ -1,0 +1,102 @@
+[project]
+name = "backend"
+version = "0.1.0"
+description = "midinero backend — FastAPI service (foundation, no domain features)"
+readme = "README.md"
+requires-python = ">=3.14"
+# NOTE: the exact (==) pins below hold packages at the newest release that is
+# older than the 7-day cooldown window enforced by scripts/check_cooldown.py --
+# the committed lockfile must pass that gate, and a floating range would let the
+# resolver pull a release that is still inside it. A pin is therefore a moving
+# target, not a ceiling: sweep it forward when the next release ages out. Last
+# swept 2026-08-30 (#0221, #0223). See docs/supply-chain.md.
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]==0.52.4",
+    "sqlalchemy[asyncio]==2.0.52",
+    # The application database is one SQLite file (#0303). aiosqlite is the
+    # async driver behind `sqlite+aiosqlite://`; the stdlib `sqlite3` it wraps
+    # is what actually speaks to the file.
+    "aiosqlite==0.22.1",
+    # Windows has no system IANA time zone database; QFX import needs one (#0351).
+    "tzdata==2026.5; sys_platform == 'win32'",
+    "alembic>=1.14",
+    "mako==1.4.2",                    # security fix via alembic (#0361)
+    "urllib3==2.8.0",                 # security fix via requests (#0361)
+    "pydantic-settings>=2.6",
+    "greenlet==3.5.5",
+    "python-dotenv==1.2.3",            # via pydantic-settings
+    "typing-inspection==0.4.4",        # via pydantic-settings
+    "python-multipart>=0.0.32",
+    # AI Chat (feature #0044). pydantic-ai-slim[openai] is the minimal Pydantic
+    # AI for the Codex profile's OpenAI-compatible provider (Agent + the OpenAI
+    # Responses/Chat models + OpenAIProvider, #0326); the full `pydantic-ai` metapackage pulls unused
+    # anthropic/google/logfire/evals extras that bloat the cooldown pin set.
+    # The pins below hold its transitive tree at cooldown-eligible releases
+    # (see docs/supply-chain.md).
+    "pydantic-ai-slim[openai]==2.53.0",
+    # --- pins holding pydantic-ai-slim's transitive tree at cooldown-eligible releases ---
+    "openai==3.19.0",                  # via pydantic-ai-slim
+    "tiktoken==0.14.0",                # via openai openai-extra
+    "genai-prices==0.1.9",             # via pydantic-ai-slim
+    "griffelib==2.2.0",                # via pydantic-ai-slim
+    "httpcore2==2.12.0",               # via httpx2
+    "httpx2==2.12.0",                  # via openai; imported by app/llm.py (#0326)
+    "logfire-api==4.41.0",             # via pydantic-graph
+    "opentelemetry-api==1.45.2",       # GHSA-xcq7-p3pf-p88h, GHSA-mf5v-w3w3-f6cg via logfire-api
+    "charset-normalizer==3.5.1",       # via requests
+    # Imported at module scope by pyvisor_client, so it
+    # must be outside the dev group — the image builds --no-dev (#0229). A
+    # different distribution from httpx2 above, which is openai's.
+    "httpx==0.28.1",
+    # Report document review parses HTML5, JavaScript and CSS (#0369).
+    "justhtml==3.13.0",
+    "tree-sitter==0.26.0",
+    "tree-sitter-javascript==0.25.0",
+    "tinycss2==1.5.1",
+    "webencodings==0.5.1",             # via tinycss2
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "hypothesis==6.165.10",
+    "coverage>=7.6",
+    "ruff==0.16.4",
+    "mypy==2.3.1",
+    "anyio>=4.6",
+    # httpx is a runtime dependency — see [project].dependencies, not here.
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: tests that need a database (MIDINERO_DATABASE_URL set) — a\n     disposable SQLite file since #0301, not a separate category any more",
+]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+concurrency = ["thread", "greenlet"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 90
+omit = [
+    "app/__init__.py",
+    "app/config.py",
+    "app/db.py",
+    "app/main.py",
+    # Test-support helper with no unit-test surface by design (#0036).
+    "app/api/test_support.py",
+    # MS Money read path. Tests use small CSV exports and stub the decoder.
+    # Full decoder coverage requires a redistributable .mny fixture and a JVM.
+    # mnymoney/schema.py and mnymoney/bills.py stay in the 100% gate.
+    "app/importmoney.py",
+    "app/mnymoney/export.py",
+    "app/mnymoney/tables.py",
+    "app/mnymoney/config.py",
+]

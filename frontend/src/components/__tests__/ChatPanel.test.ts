@@ -1,0 +1,681 @@
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia, type Pinia } from 'pinia'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import ChatPanel from '@/components/ChatPanel.vue'
+import {
+  approveGrant,
+  deleteUpload,
+  listMessages,
+  listSessions,
+  sendMessage,
+  updateSession,
+  uploadFiles,
+  type ChatStreamEvent,
+} from '@/api/chat'
+import { useChatStore } from '@/stores/chat'
+import type { ChatMessage, ChatSession, ChatUpload } from '@/api/types'
+
+vi.mock('@/api/chat', () => ({
+  approveGrant: vi.fn(),
+  createSession: vi.fn(),
+  deleteSession: vi.fn(),
+  denyGrant: vi.fn(),
+  listMessages: vi.fn(),
+  listSessions: vi.fn(),
+  sendMessage: vi.fn(),
+  updateSession: vi.fn(),
+  uploadFiles: vi.fn(),
+  deleteUpload: vi.fn(),
+}))
+
+const upload = (over: Partial<ChatUpload> = {}): ChatUpload => ({
+  id: 41,
+  session_id: 5,
+  message_id: null,
+  name: 'receipt.png',
+  path: '/workspace/uploads/receipt.png',
+  media_type: 'image/png',
+  size_bytes: 2048,
+  sha256: 'a'.repeat(64),
+  importable: null,
+  in_sandbox: true,
+  sandbox_notice: null,
+  created_at: '2026-10-27T00:00:00Z',
+  ...over,
+})
+
+async function pick(wrapper: VueWrapper, ...files: File[]): Promise<void> {
+  const input = wrapper.find('[data-test="chat-file-input"]')
+  Object.defineProperty(input.element, 'files', { value: files, configurable: true })
+  await input.trigger('change')
+}
+
+const session = (over: Partial<ChatSession> = {}): ChatSession => ({
+  id: 5,
+  title: 'My chat',
+  search_enabled: false,
+  search_available: true,
+  search_unavailable_reason: null,
+  tools_enabled: false,
+  created_at: '2026-08-21T00:00:00Z',
+  updated_at: '2026-08-21T00:00:00Z',
+  ...over,
+})
+
+/**
+ * Mount the panel (it no longer reads a route — session selection is store
+ * driven). Returns the live chat store so tests can `openChat(id)`.
+ */
+async function mountPanel(): Promise<{
+  wrapper: VueWrapper
+  store: ReturnType<typeof useChatStore>
+  pinia: Pinia
+}> {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const wrapper = mount(ChatPanel, { global: { plugins: [pinia] } })
+  await flushPromises()
+  const store = useChatStore()
+  return { wrapper, store, pinia }
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  vi.resetAllMocks()
+})
+
+describe('ChatPanel', () => {
+  it('has no global tool-activity indicator', async () => {
+    vi.mocked(listSessions).mockResolvedValue([])
+    const { wrapper } = await mountPanel()
+    expect(wrapper.find('[data-test="tool-activity"]').exists()).toBe(false)
+  })
+  it('renders a 100%-height panel root with the chat test id', async () => {
+    vi.mocked(listSessions).mockResolvedValue([])
+    const { wrapper } = await mountPanel()
+    const root = wrapper.find('[data-test="chat-panel"]')
+    expect(root.exists()).toBe(true)
+    // `.chat-panel` is styled height:100% so the panel fills the app shell
+    // column (AC.1). The open/closed width is controlled by App.vue.
+    expect(root.classes()).toContain('chat-panel')
+  })
+
+  it('renders the message list and input for an active session', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([
+      { id: 1, role: 'user', content: 'hi', created_at: 't' },
+      { id: 2, role: 'assistant', content: 'hello', created_at: 't' },
+    ] as ChatMessage[])
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    expect(wrapper.find('[data-test="chat-messages"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-test="chat-message-user"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-test="chat-message-assistant"]')).toHaveLength(1)
+    expect(wrapper.find('[data-test="chat-input"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="chat-send"]').exists()).toBe(true)
+  })
+
+  it('shows the empty state when there is no active session', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    const { wrapper } = await mountPanel()
+    expect(wrapper.find('[data-test="chat-empty"]').exists()).toBe(true)
+  })
+
+  it('does not render a close button in the chat header', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([])
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    expect(wrapper.find('[data-test="chat-close"]').exists()).toBe(false)
+  })
+
+  it('streams tokens into the assistant bubble on send', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(sendMessage).mockImplementation(async (_id, _content, onEvent) => {
+      onEvent({ type: 'token', text: 'Hel' })
+      onEvent({ type: 'token', text: 'lo' })
+      onEvent({ type: 'done', message_id: 99, content: 'Hello' })
+    })
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    await wrapper.find('[data-test="chat-input"]').setValue('hi')
+    await wrapper.find('[data-test="chat-send"]').trigger('click')
+    await flushPromises()
+    const assistant = [...wrapper.findAll('[data-test="chat-message-assistant"]')].pop()
+    expect(assistant!.text()).toContain('Hello')
+    expect(sendMessage).toHaveBeenCalledWith(5, 'hi', expect.any(Function), [])
+  })
+
+  it('shows a chip per attached file: uploading, then ready or refused', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session({ tools_enabled: true })])
+    vi.mocked(listMessages).mockResolvedValue([])
+    let finish: (value: ChatUpload[]) => void = () => undefined
+    vi.mocked(uploadFiles)
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+      .mockRejectedValueOnce(
+        new Error(
+          'big.csv is 30,000,000 bytes; one upload may be at most 20,000,000 bytes',
+        ),
+      )
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    await pick(
+      wrapper,
+      new File(['x'], 'receipt.png', { type: 'image/png' }),
+      new File(['y'], 'big.csv'),
+    )
+    await flushPromises()
+    const chips = () => wrapper.findAll('[data-test="upload-chip"]')
+    expect(chips().map((c) => c.attributes('data-status'))).toEqual([
+      'uploading',
+      'refused',
+    ])
+    expect(chips()[1]!.find('[data-test="upload-chip-error"]').text()).toContain(
+      'at most 20,000,000 bytes',
+    )
+    // Sending waits for the upload to finish.
+    expect(wrapper.find('[data-test="chat-send"]').attributes('disabled')).toBeDefined()
+    finish([upload()])
+    await flushPromises()
+    expect(chips()[0]!.attributes('data-status')).toBe('ready')
+    expect(chips()[0]!.text()).toContain('2.0 KB')
+    expect(wrapper.find('[data-test="attachments-need-data-access"]').exists()).toBe(
+      false,
+    )
+  })
+
+  it('removes an attachment before send and deletes the stored file', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(uploadFiles).mockResolvedValue([upload()])
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    await pick(wrapper, new File(['x'], 'receipt.png'))
+    await flushPromises()
+    expect(wrapper.find('[data-test="attachments-need-data-access"]').exists()).toBe(
+      true,
+    )
+    await wrapper.find('[data-test="upload-chip-remove"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="upload-chip"]').exists()).toBe(false)
+    expect(deleteUpload).toHaveBeenCalledWith(5, 41)
+  })
+
+  it('sends a message of attachments alone and keeps the chip on it', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session({ tools_enabled: true })])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(uploadFiles).mockResolvedValue([upload()])
+    vi.mocked(sendMessage).mockImplementation(async (_id, _content, onEvent) => {
+      onEvent({ type: 'done', message_id: 99, content: 'A receipt.' })
+    })
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    expect(wrapper.find('[data-test="chat-send"]').attributes('disabled')).toBeDefined()
+    await pick(wrapper, new File(['x'], 'receipt.png'))
+    await flushPromises()
+    await wrapper.find('[data-test="chat-send"]').trigger('click')
+    await flushPromises()
+    expect(sendMessage).toHaveBeenCalledWith(5, '', expect.any(Function), [41])
+    expect(wrapper.find('[data-test="chat-attachments"]').exists()).toBe(false)
+    const user = wrapper.find('[data-test="chat-message-user"]')
+    expect(user.find('[data-test="upload-chip-name"]').text()).toBe('receipt.png')
+    expect(user.find('[data-test="upload-chip-remove"]').exists()).toBe(false)
+  })
+
+  it('shows the chips of a sent message from history, with a Pyvisor notice', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([
+      {
+        id: 1,
+        role: 'user',
+        content: '',
+        created_at: 't',
+        uploads: [
+          upload({
+            message_id: 1,
+            name: 'data.csv',
+            media_type: 'text/csv',
+            in_sandbox: false,
+            sandbox_notice: 'data files need the local sandbox',
+          }),
+        ],
+      },
+    ] as ChatMessage[])
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    const chip = wrapper.find(
+      '[data-test="chat-message-uploads"] [data-test="upload-chip"]',
+    )
+    expect(chip.attributes('data-status')).toBe('sent')
+    expect(chip.find('[data-test="upload-chip-notice"]').text()).toContain(
+      'local sandbox',
+    )
+  })
+
+  it('renders a stored Markdown reply as a table and keeps user Markdown literal', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([
+      {
+        id: 1,
+        role: 'user',
+        content: '**show a table**',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 2,
+        role: 'assistant',
+        content:
+          '**Results**\n\n| Category | Spending |\n| --- | ---: |\n| Example | $12.34 |',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ])
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    expect(wrapper.findAll('table tbody tr')).toHaveLength(1)
+    expect(wrapper.find('table td').text()).toBe('Example')
+    expect(wrapper.find('[data-test="chat-message-assistant"] strong').text()).toBe(
+      'Results',
+    )
+    const user = wrapper.find('[data-test="chat-message-user"]')
+    expect(user.text()).toContain('**show a table**')
+    expect(user.find('strong').exists()).toBe(false)
+  })
+
+  it('renders sanitized fenced HTML inside the assistant reply', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(sendMessage).mockImplementation(async (_id, _content, onEvent) => {
+      onEvent({
+        type: 'done',
+        message_id: 7,
+        content:
+          'Here is the table:\n```html\n<table><tr><td>A</td></tr></table><script>alert(1)</script>\n```\nAnd a tail.',
+      })
+    })
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    await wrapper.find('[data-test="chat-input"]').setValue('make a table')
+    await wrapper.find('[data-test="chat-send"]').trigger('click')
+    await flushPromises()
+    // The fenced block becomes a rendered HTML segment containing the table but
+    // with the embedded script stripped by sanitization.
+    const html = wrapper.find('[data-test="chat-html-segment"] table')
+    expect(html.exists()).toBe(true)
+    expect(html.html()).toContain('<table')
+    expect(html.text()).toContain('A')
+    expect(html.html()).not.toContain('<script')
+    // Prose before and after the fence renders alongside the table.
+    const texts = wrapper.findAll('[data-test="chat-html-segment"]')
+    expect(texts.some((t) => t.text().includes('Here is the table'))).toBe(true)
+    expect(texts.some((t) => t.text().includes('And a tail'))).toBe(true)
+  })
+
+  it('hides an in-progress fenced html block while streaming, then renders it', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([])
+    let onEventCb!: (e: ChatStreamEvent) => void
+    let release!: () => void
+    vi.mocked(sendMessage).mockImplementation(
+      async (_id, _content, onEvent) =>
+        new Promise<void>((resolve) => {
+          onEventCb = onEvent
+          release = resolve
+        }),
+    )
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    await wrapper.find('[data-test="chat-input"]').setValue('table')
+    await wrapper.find('[data-test="chat-send"]').trigger('click')
+    await flushPromises()
+    // The opener streams in but the fence is not yet closed.
+    onEventCb({ type: 'token', text: 'Here:\n```html\n<table>' })
+    await flushPromises()
+    const mid = [...wrapper.findAll('[data-test="chat-message-assistant"]')].pop()
+    expect(mid!.text()).toContain('Here:')
+    // The raw markup of the unclosed block is hidden, never shown as text.
+    expect(mid!.text()).not.toContain('<table>')
+    expect(mid!.text()).not.toContain('```html')
+    // Closing the fence and finishing renders the block as sanitized HTML.
+    onEventCb({ type: 'token', text: '<tr><td>A</td></tr>\n```' })
+    onEventCb({
+      type: 'done',
+      message_id: 8,
+      content: 'Here:\n```html\n<table><tr><td>A</td></tr></table>\n```',
+    })
+    release()
+    await flushPromises()
+    const html = wrapper.find('[data-test="chat-html-segment"] table')
+    expect(html.exists()).toBe(true)
+    expect(html.text()).toContain('A')
+  })
+
+  it('shows the streaming indicator while a reply is in flight', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([])
+    let release!: () => void
+    let onEventCb!: (e: ChatStreamEvent) => void
+    vi.mocked(sendMessage).mockImplementation(
+      async (_id, _content, onEvent) =>
+        new Promise<void>((resolve) => {
+          onEventCb = onEvent
+          release = resolve
+        }),
+    )
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    await wrapper.find('[data-test="chat-input"]').setValue('hi')
+    await wrapper.find('[data-test="chat-send"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="streaming"]').exists()).toBe(true)
+    onEventCb({ type: 'token', text: 'Hi' })
+    await flushPromises()
+    release()
+    await flushPromises()
+    expect(wrapper.find('[data-test="streaming"]').exists()).toBe(false)
+  })
+
+  it('persists the search toggle on change', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session({ search_enabled: false })])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(updateSession).mockResolvedValue(session({ search_enabled: true }))
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    const toggle = wrapper.find('[data-test="search-toggle"]')
+    await toggle.setValue()
+    await flushPromises()
+    expect(updateSession).toHaveBeenCalledWith(5, { search_enabled: true })
+    expect((toggle.element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('disables search, with the reason, when the provider cannot search', async () => {
+    vi.mocked(listSessions).mockResolvedValue([
+      session({
+        search_enabled: true,
+        search_available: false,
+        search_unavailable_reason:
+          "the Codex provider 'Open Source' uses the Chat Completions API, which has no hosted web search",
+      }),
+    ])
+    vi.mocked(listMessages).mockResolvedValue([])
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    const toggle = wrapper.get('[data-test="search-toggle"]')
+    expect((toggle.element as HTMLInputElement).disabled).toBe(true)
+    expect(wrapper.get('[data-test="search-unavailable"]').text()).toContain(
+      'Chat Completions',
+    )
+  })
+
+  it('persists the data-access toggle on change', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session({ tools_enabled: false })])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(updateSession).mockResolvedValue(session({ tools_enabled: true }))
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    const toggle = wrapper.find('[data-test="data-toggle"]')
+    expect(toggle.exists()).toBe(true)
+    await toggle.setValue()
+    await flushPromises()
+    expect(updateSession).toHaveBeenCalledWith(5, { tools_enabled: true })
+    expect((toggle.element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('renders an Approve/Deny card and approves a pending grant', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(sendMessage).mockImplementation(async (_id, _content, onEvent) => {
+      onEvent({
+        type: 'approval_request',
+        grantId: 'g9',
+        tool: 'update_ledger_entry',
+        description: 'Update entry #5: payee',
+        changes: {
+          columns: ['Field', 'Before', 'After'],
+          rows: [['payee', 'Rent', 'Lease']],
+        },
+        safety_verdict: 'allow',
+        requires_care: true,
+      })
+    })
+    vi.mocked(approveGrant).mockResolvedValue(undefined)
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    await wrapper.find('[data-test="chat-input"]').setValue('record rent')
+    await wrapper.find('[data-test="chat-send"]').trigger('click')
+    await flushPromises()
+    const card = wrapper.find('[data-test="approval-card"]')
+    expect(card.exists()).toBe(true)
+    // The change list renders as an HTML table with column headers, even for a
+    // single change, so it stays consistent across tools.
+    const table = wrapper.find('[data-test="approval-table"]')
+    expect(table.exists()).toBe(true)
+    expect(table.findAll('th').map((t) => t.text())).toEqual([
+      'Field',
+      'Before',
+      'After',
+    ])
+    expect(table.findAll('td').map((t) => t.text())).toEqual(['payee', 'Rent', 'Lease'])
+    expect(wrapper.find('[data-test="approval-description"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="approval-care"]').exists()).toBe(true)
+    await wrapper.find('[data-test="approval-approve"]').trigger('click')
+    await flushPromises()
+    expect(approveGrant).toHaveBeenCalledWith('g9')
+    expect(wrapper.find('[data-test="approval-card"]').exists()).toBe(false)
+  })
+
+  it('always exposes batch label names even when its table contains only payees', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(sendMessage).mockImplementation(async (_id, _content, onEvent) => {
+      onEvent({
+        type: 'approval_request',
+        grantId: 'label-batch',
+        tool: 'set_labels_batch',
+        description:
+          "Batch label change — set 'Food' on entry #7 'Market Square': [none] → Food",
+        changes: {
+          columns: ['Payee'],
+          rows: [['Market Square']],
+        },
+        safety_verdict: 'allow',
+      })
+    })
+
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    await wrapper.find('[data-test="chat-input"]').setValue('apply those labels')
+    await wrapper.find('[data-test="chat-send"]').trigger('click')
+    await flushPromises()
+
+    const description = wrapper.get('[data-test="approval-description"]')
+    expect(description.text()).toContain("set 'Food'")
+    expect(description.text()).toContain('[none] → Food')
+    expect(wrapper.get('[data-test="approval-table"]').text()).toContain(
+      'Market Square',
+    )
+  })
+
+  it('selects batch rows by default, allows a subset, and prevents an empty approval', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(sendMessage).mockImplementation(async (_id, _content, onEvent) => {
+      onEvent({
+        type: 'approval_request',
+        grantId: 'selective',
+        tool: 'set_labels_batch',
+        description: 'Set labels',
+        safety_verdict: 'allow',
+        changes: {
+          columns: ['Amount', 'Target', 'Before', 'After'],
+          rows: [
+            ['-$20.00', 'Market', 'Old', 'Food'],
+            ['-$500.00', 'Airline', '[none]', 'Travel'],
+          ],
+          selectionIds: ['opaque-a', 'opaque-b'],
+        },
+      })
+    })
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await wrapper.find('[data-test="chat-input"]').setValue('apply')
+    await wrapper.find('[data-test="chat-send"]').trigger('click')
+    await flushPromises()
+    const boxes = wrapper.findAll('[data-test="approval-selection"]')
+    expect(boxes).toHaveLength(2)
+    expect(boxes.every((box) => (box.element as HTMLInputElement).checked)).toBe(true)
+    await boxes[0].setValue(false)
+    await boxes[1].setValue(false)
+    expect(
+      wrapper.get('[data-test="approval-approve"]').attributes('disabled'),
+    ).toBeDefined()
+    await boxes[1].setValue(true)
+    await wrapper.get('[data-test="approval-approve"]').trigger('click')
+    await flushPromises()
+    expect(approveGrant).toHaveBeenCalledWith('selective', ['opaque-b'])
+  })
+
+  it('renders one Approve/Deny card per queued approval and resolves independently', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(sendMessage).mockImplementation(async (_id, _content, onEvent) => {
+      onEvent({
+        type: 'approval_request',
+        grantId: 'ga',
+        tool: 'create_labels',
+        description: 'Create 2 label(s)',
+        changes: {
+          columns: ['Label'],
+          rows: [['groceries'], ['books']],
+        },
+        safety_verdict: 'allow',
+      })
+      onEvent({
+        type: 'approval_request',
+        grantId: 'gb',
+        tool: 'create_labels',
+        description: 'Create 1 label(s)',
+        changes: {
+          columns: ['Label'],
+          rows: [['coffee']],
+        },
+        safety_verdict: 'allow',
+      })
+    })
+    vi.mocked(approveGrant).mockResolvedValue(undefined)
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    await wrapper.find('[data-test="chat-input"]').setValue('create labels')
+    await wrapper.find('[data-test="chat-send"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-test="approval-card"]')).toHaveLength(2)
+    // Approving the second card drops only it; the first remains actionable.
+    const cards = wrapper.findAll('[data-test="approval-card"]')
+    await cards[1].find('[data-test="approval-approve"]').trigger('click')
+    await flushPromises()
+    expect(approveGrant).toHaveBeenCalledWith('gb')
+    expect(wrapper.findAll('[data-test="approval-card"]')).toHaveLength(1)
+  })
+
+  it('renders two fabricated Working bubbles as TWO collapsed bubbles under ONE reply', async () => {
+    const events: ChatStreamEvent[] = [
+      { type: 'subturn_start', id: 's1', title: 'Search: truck price' },
+      {
+        type: 'subturn_result',
+        id: 's1',
+        title: 'Search: truck price',
+        summary: '3 results',
+      },
+      { type: 'subturn_start', id: 's2', title: 'Write: ledger entry' },
+      {
+        type: 'subturn_result',
+        id: 's2',
+        title: 'Write: ledger entry',
+        summary: 'approved',
+      },
+      { type: 'done', message_id: 99, content: 'Here is your answer.' },
+    ]
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(sendMessage).mockImplementation(async (_id, _content, onEvent) => {
+      for (const event of events) onEvent(event)
+    })
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    await wrapper.find('[data-test="chat-input"]').setValue('look it up and record it')
+    await wrapper.find('[data-test="chat-send"]').trigger('click')
+    await flushPromises()
+
+    const assistant = [
+      ...wrapper.findAll('[data-test="chat-message-assistant"]'),
+    ].pop()!
+    expect(assistant.text()).toContain('Here is your answer.')
+    const bubbles = wrapper.findAll('[data-test="subturn-bubble"]')
+    expect(bubbles).toHaveLength(2)
+    expect(bubbles[0].text()).toContain('Search: truck price')
+    expect(bubbles[0].text()).toContain('3 results')
+    expect(bubbles[1].text()).toContain('Write: ledger entry')
+    expect(bubbles[1].text()).toContain('approved')
+    expect(wrapper.findAll('[data-test="subturn-detail"]')).toHaveLength(0)
+    await bubbles[0].get('[data-test="subturn-header"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-test="subturn-detail"]')).toHaveLength(1)
+  })
+})
+
+it('renders sanitized, deduplicated web sources beneath an answer', async () => {
+  vi.mocked(listSessions).mockResolvedValue([session()])
+  vi.mocked(listMessages).mockResolvedValue([
+    {
+      id: 10,
+      role: 'assistant',
+      content: 'Decimal documentation',
+      created_at: '2026-10-08T12:00:00Z',
+      web_citations: [
+        {
+          url: 'https://docs.python.org/3/library/decimal.html',
+          title: '<img onerror="alert(1)">Python docs',
+          start_index: 0,
+          end_index: 10,
+        },
+        {
+          url: 'https://docs.python.org/3/library/decimal.html',
+          title: 'duplicate',
+          start_index: 11,
+          end_index: 20,
+        },
+        { url: 'javascript:alert(1)', title: 'unsafe', start_index: 0, end_index: 1 },
+      ],
+    },
+  ])
+  const { wrapper, store } = await mountPanel()
+  await store.openChat(5)
+  await flushPromises()
+  const sources = wrapper.get('[data-test="chat-sources"]')
+  expect(sources.findAll('a')).toHaveLength(1)
+  expect(sources.get('a').attributes('href')).toBe(
+    'https://docs.python.org/3/library/decimal.html',
+  )
+  expect(sources.get('a').attributes('rel')).toBe('noopener noreferrer')
+  expect(sources.find('img').exists()).toBe(false)
+  expect(sources.text()).toContain('<img onerror="alert(1)">Python docs')
+})

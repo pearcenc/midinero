@@ -1,0 +1,51 @@
+{
+  "//": "The runtime payload's pinned pieces (story #0313). A bundle carries its own Python and its own JRE; both are written down here so 'the same commit' means the same bytes, and scripts/build_payload.py refuses to build against anything else.",
+
+  "python": {
+    "//": "A python-build-standalone distribution, fetched and checksum-verified by uv. The version must equal backend/.python-version; backend/tests/test_build_payload.py fails if it drifts.",
+    "version": "3.14.7",
+    "implementation": "cpython"
+  },
+
+  "codex": {
+    "version": "0.160.1",
+    "assets": {
+      "macos-aarch64": {
+        "file": "codex-aarch64-apple-darwin.tar.gz",
+        "sha256": "670af2b049d9c95afb74d7da385f30c5033d13a07175001dd8958c51944984d0"
+      },
+      "macos-x86_64": {
+        "file": "codex-x86_64-apple-darwin.tar.gz",
+        "sha256": "8d938ddb93c4424b1d45f1606984ed514c5aa70e463302a6a2227fba7af02db7"
+      },
+      "windows-aarch64": {
+        "file": "codex-aarch64-pc-windows-msvc.exe.tar.gz",
+        "sha256": "c122926788e8cf2215d93a70b93bb36a486a9a94b389fba1756c023d0751439a"
+      },
+      "windows-x86_64": {
+        "file": "codex-x86_64-pc-windows-msvc.exe.tar.gz",
+        "sha256": "12cf8aa4f5e4ef3e6602f6c0e98838f8092f63357f01bd3c7379b216df27cc78"
+      },
+      "linux-aarch64": {
+        "file": "codex-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "f54dc5852042445bf41da3aa31156f3cb02f52c5a1a04074de73dc5598f7e1f7"
+      },
+      "linux-x86_64": {
+        "file": "codex-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "9226581be592d18f7e7f740a352fdb63aa61e45e39f7eb9b09d3888c84bba33f"
+      }
+    }
+  },
+
+  "jre": {
+    "//": "A jlink image, not a system JRE: a known, pinned set of bytes rather than whatever is on the machine. The module set is what `jdeps --print-module-deps` reports for the five pinned decoder JARs plus MnyDump; it is written down rather than recomputed so a silent widening is a diff.",
+    "feature_version": 21,
+    "modules": [
+      "java.base",
+      "java.desktop",
+      "java.naming",
+      "java.scripting",
+      "java.sql"
+    ]
+  }
+}

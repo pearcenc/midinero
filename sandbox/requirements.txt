@@ -1,0 +1,8 @@
+# The vendored Pyodide packages, generated from sandbox/manifest.json by
+# sandbox/fetch.py --write-osv. Nothing installs from this file; the
+# supply-chain gate gives it to OSV Scanner (#0400).
+numpy==2.4.6
+pandas==3.0.2
+python-dateutil==2.9.0.post0
+pytz==2026.1.post1
+six==1.17.0

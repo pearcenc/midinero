@@ -1,0 +1,11 @@
+# Build / dependency / tooling artifacts — not source, not prettier-formatted.
+dist/
+node_modules/
+pnpm-lock.yaml
+
+# Playwright artifacts (regenerated on every run; not source).
+test-results/
+playwright-report/
+
+# The runtime payload: a build output, not source (#0313).
+payload/

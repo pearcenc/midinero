@@ -1,0 +1,40 @@
+name: Supply-chain audit
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 9 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supply-chain-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Live dependency audit, lockfiles and cooldown
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'schedule' && 'main' || github.sha }}
+
+      - name: Install pinned uv
+        run: node scripts/install-ci-uv.mjs
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+
+      - name: Set up pinned pnpm
+        run: |
+          corepack enable
+          corepack install --global pnpm@11.22.0
+
+      - name: Shared local and CI supply-chain gate
+        run: make supply-chain

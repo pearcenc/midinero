@@ -1,0 +1,266 @@
+/* The report stylesheet (#0294): plain semantic HTML plus a small mn- set.
+   The build replaces the token marker below with the :root block of
+   src/styles/theme.css, so a report and the app share one palette. */
+
+/* @tokens */
+
+:root {
+  color-scheme: light;
+  --mn-chart-height: 320px;
+  --mn-positive: #15803d;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  background: var(--color-bg);
+}
+
+body {
+  margin: 0 auto;
+  max-width: 980px;
+  padding: 24px 28px 48px;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-text);
+  background: var(--color-bg);
+}
+
+h1 {
+  margin: 0 0 4px;
+  font-size: 24px;
+  line-height: 1.25;
+  color: var(--color-primary-strong);
+}
+h2 {
+  margin: 28px 0 10px;
+  padding-bottom: 4px;
+  font-size: 18px;
+  border-bottom: 1px solid var(--color-border);
+}
+h3 {
+  margin: 20px 0 6px;
+  font-size: 15px;
+}
+p {
+  margin: 0 0 10px;
+  orphans: 3;
+  widows: 3;
+}
+small,
+.mn-muted {
+  color: var(--color-text-muted);
+}
+ul,
+ol {
+  margin: 0 0 10px;
+  padding-left: 22px;
+}
+
+section {
+  margin-bottom: 8px;
+}
+
+table {
+  width: 100%;
+  margin: 8px 0 16px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+th,
+td {
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--color-border);
+}
+thead th {
+  font-weight: 600;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+}
+tbody tr:nth-child(even) > * {
+  background: var(--color-row-alt);
+}
+tfoot th,
+tfoot td {
+  font-weight: 600;
+  border-top: 2px solid var(--color-border);
+}
+caption {
+  padding-bottom: 6px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.mn-num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mn-pos {
+  color: var(--mn-positive);
+}
+.mn-neg {
+  color: var(--color-danger);
+}
+
+figure {
+  margin: 12px 0 20px;
+}
+figcaption {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 0 0 12px;
+}
+dt {
+  color: var(--color-text-muted);
+}
+dd {
+  margin: 0;
+}
+
+.mn-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.mn-kpi {
+  padding: 12px 14px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.mn-kpi-label {
+  display: block;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+.mn-kpi-value {
+  display: block;
+  margin-top: 2px;
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.mn-grid {
+  display: grid;
+  /* Columns follow the grid's own width, not the viewport, so the bridge can
+     measure the printed layout from a narrow pane. */
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.mn-card {
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.mn-chart {
+  width: 100%;
+  height: var(--mn-chart-height);
+}
+.mn-chart svg {
+  max-width: 100%;
+}
+
+@media (max-width: 640px) {
+  body {
+    padding: 16px;
+  }
+}
+
+/* ---- print ---------------------------------------------------------------- */
+
+.mn-page-break {
+  break-before: page;
+}
+.mn-keep,
+.mn-kpis,
+.mn-kpi,
+.mn-card,
+.mn-chart,
+figure,
+tr {
+  break-inside: avoid;
+}
+
+@page {
+  size: letter;
+  margin: 0.6in 0.5in;
+
+  /* Page numbers where margin boxes are supported (Chrome 131+). */
+  @bottom-center {
+    content: counter(page) ' / ' counter(pages);
+    font-size: 9pt;
+    color: #5b6b7c;
+  }
+}
+
+@media print {
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  html,
+  body {
+    background: #fff;
+  }
+  body {
+    max-width: none;
+    padding: 0;
+    font-size: 10.5pt;
+  }
+  thead {
+    display: table-header-group;
+  }
+  tfoot {
+    display: table-footer-group;
+  }
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+  /* Flex, not grid, on paper: WebKit splits a grid item across pages whatever
+     its break-inside, but keeps a flex item whole. */
+  .mn-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .mn-grid > * {
+    flex: 1 1 280px;
+    min-width: 0;
+  }
+  /* The bridge sized each chart for the page; if an engine lays the box out
+     narrower, the vector shrinks to fit rather than being cut off. */
+  .mn-chart > div,
+  .mn-chart svg {
+    position: static !important;
+    width: 100% !important;
+    height: 100% !important;
+  }
+}

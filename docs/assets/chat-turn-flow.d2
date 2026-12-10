@@ -1,0 +1,21 @@
+title: { label: "Chat turn — general tools and exact batch approval" }
+direction: down
+msg: "user request + persisted conversation" { shape: oval }
+claim: "claim active chat turn\n(concurrent send -> 409)"
+agent: "one agent run: general chat tools\nSQL discovery, existing labels, optional web search\nworking text -> collapsed Working bubbles"
+propose: "propose exact add/remove assignments\none selectable approval row per target"
+approve: "human approves selected rows?" { shape: diamond }
+denied: "deny or timeout\nno write; stop requested mutation" { shape: oval }
+write: "apply only approved targets\nall selected add/remove operations in one transaction"
+verify: "verify each selected target label"
+answer: "final answer + persisted activity\nstate actual verified outcome" { shape: oval }
+msg -> claim
+claim -> agent
+agent -> answer: "read or review only"
+agent -> propose: "requested batch mutation"
+propose -> approve
+approve -> denied: "no"
+approve -> write: "yes"
+write -> verify
+verify -> answer
+denied -> answer

@@ -1,0 +1,11 @@
+{
+  "version": "2.5.0",
+  "published_at": "2026-08-07",
+  "source": "https://github.com/google/osv-scanner/releases/tag/v2.5.0",
+  "sha256": {
+    "darwin_amd64": "baef4f4a4ce2924a9241869c36d4bd9d6c04b632cae6637a0f6347ab9272eb16",
+    "darwin_arm64": "fff5a2e351b7f0a60001e87cbf862e82fb82e2792d368b533fec7a5865a73da2",
+    "linux_amd64": "edcfc41d257db36148f065055655fe3fcfc434b0b423ea67468a84c207524e0c",
+    "linux_arm64": "fe152e1a546af223e6c557cc3111a8bb3e5dc02fcbf7dbe95d26567c0f0041f2"
+  }
+}

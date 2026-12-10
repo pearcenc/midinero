@@ -1,0 +1,117 @@
+# ---- Environment & secrets ----
+# Never commit these. The MS Money password and app secrets stay local.
+.moneypw
+*.pw
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# ---- Python / uv ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+build/
+dist/
+
+# ---- Node / pnpm ----
+node_modules/
+.pnpm-store/
+dist/
+dist-ssr/
+*.local
+.vite/
+coverage/
+.turbo/
+.pnpm-debug.log*
+
+# ---- Logs ----
+logs/
+*.log
+
+# ---- Local financial files and decoder output ----
+export/
+vendor/
+.build/
+backend/vendor/
+backend/.build/
+*.[mM][nN][yY]
+*.[mM][bB][fF]
+*.[qQ][fF][xX]
+*.[oO][fF][xX]
+!/backend/tests/fixtures/*.[qQ][fF][xX]
+!/backend/tests/fixtures/*.[oO][fF][xX]
+/backend/tests/fixtures/money/private/
+
+# ---- OS / editor ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Local downloads and older chat evaluations can contain financial data.
+downloads/
+.eval/
+
+# ---- Browser automation artifacts ----
+.playwright-cli/
+frontend/test-results/
+frontend/playwright-report/
+frontend/.playwright-headed/
+desktop/test-results/
+desktop/playwright-report/
+
+# The built application bundle (#0314): ~490 MB, regenerable by `make desktop`.
+desktop/dist/
+
+# The desktop runtime payload (#0313): a standalone CPython, a jlink JRE and the
+# verified decoder, ~190 MB and entirely regenerable by `make payload`.
+desktop/payload/
+
+# ---- Claude Code ----
+.claude/settings.local.json
+
+# The application database: one SQLite file (#0303), plus WAL sidecars. It is
+# somebody's financial records and is never committed.
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+# The checkout's app-wide settings file and its write temporaries (#0425).
+/settings.json
+/.settings.json.*.tmp
+# One backend per database file: the lock beside it (#0426), and the desktop
+# shell's recent-files state in a checkout.
+*.db.lock
+/desktop-state.json
+# The synthetic demo database, its statements and app state (`make demo-db`).
+/demo/
+
+# Local sandbox folders kept beside a database (#0399).
+*-sandbox/
+!/sandbox/
+
+.codex/config.toml
+
+# The checkout's midinero-owned Codex home can contain live auth.json (#0354).
+/codex/

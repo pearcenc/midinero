@@ -1,0 +1,5 @@
+#!/bin/sh
+# The same networked dependency gate as local checks and CI (#0361).
+set -eu
+root=$(git rev-parse --show-toplevel)
+exec make -C "$root" supply-chain

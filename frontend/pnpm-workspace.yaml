@@ -1,0 +1,30 @@
+# pnpm workspace + settings file — pnpm 11.x.
+# pnpm 11 reads non-auth settings ONLY from this file (or the global config),
+# not from .npmrc.
+
+# Release cooldown (AC.9), 7 days in minutes. This is the whole of the frontend
+# cooldown enforcement: pnpm refuses to *resolve* a version published inside the
+# window, and `pnpm install --frozen-lockfile` audits every entry of the
+# committed pnpm-lock.yaml against it — so CI's existing install step is the
+# gate. See docs/supply-chain.md.
+minimumReleaseAge: 10080
+
+# The CVE fast-track: a package listed here is exempt from the window above.
+# Add an entry only for a reviewed security patch that cannot wait 7 days, with
+# the reason at the entry, and remove it once the version is old enough.
+minimumReleaseAgeExclude:
+  - vite # GHSA-587h-7wmj-h5pm and related Vite advisories
+  - vitest # Pulls the fixed @vitest/mocker release
+  - '@vitest/mocker' # GHSA-qxg6-89mg-rqv8 and GHSA-xp26-3454-mjgp
+
+# Remove each override once its parents accept patched versions.
+overrides:
+  'js-beautify>glob': 14.0.7 # GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c
+  'minimatch@>=9.0.0 <11.0.10': 11.0.10 # GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4
+
+# Allow the postinstall scripts that Vite's esbuild binary and vue-echarts'
+# vue-demi need. Everything else keeps its build scripts blocked (supply-chain
+# default in pnpm 11). See docs/supply-chain.md.
+allowBuilds:
+  esbuild: true
+  vue-demi: true

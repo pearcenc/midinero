@@ -1,0 +1,24 @@
+Runtime notices for midinero
+
+The companion midinero license covers the application's own code. The
+components below are distributed under their respective upstream terms.
+
+Codex CLI 0.160.1
+  License and attribution: codex/LICENSE, codex/NOTICE, codex/Ratatui-LICENSE
+  Source: https://github.com/openai/codex/tree/rust-v0.160.1
+  Ratatui 0.30.2: https://crates.io/crates/ratatui/0.30.2
+
+Pyodide 314.0.7
+  Mozilla Public License 2.0: pyodide/LICENSE
+  Pyodide source: https://github.com/pyodide/pyodide/tree/314.0.7
+  The Pyodide Python standard library is from CPython 3.14.2.
+  Python license: pyodide/CPython-LICENSE
+  CPython source: https://github.com/python/cpython/tree/v3.14.2
+  The bundled Python wheels retain their original metadata and license files.
+
+Deno 2.9.7 (container only)
+  MIT license: deno/LICENSE
+  Source: https://github.com/denoland/deno/tree/v2.9.7
+
+Desktop distributions also include the Electron and Chromium notices and
+an index for the decoder JARs, Java runtime, and Python dependencies.

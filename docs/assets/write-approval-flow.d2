@@ -1,0 +1,43 @@
+title: { label: "Gated write — approval, refusal, and what ends the turn" }
+
+direction: down
+
+call: "model calls a write tool" { shape: oval }
+pre: "tool wrapper pre-validates against the DB\n(entry/series exists, recurring target is a bank)"
+mem: "retained remember implementation (not registered):\ntransient content,\nor not explicitly requested?" { shape: diamond }
+refuse_m: "refuse before any approval card\n(memory is not a scratchpad)" { shape: oval }
+
+safety: "app/tool_safety.py::assess_write\npure hard invariants" { shape: diamond }
+block: "blocked — never reaches approval\nor execution (AC.5)" { shape: oval }
+judge: "app/safety_judge.py (optional)\nsees only the structured, redacted proposal"
+card: "emit approval_request\n-> Approve / Deny card with a changes table"
+wait: "PendingApprovalBroker awaits the decision\n(no timeout by default)" { shape: diamond }
+
+approve: "execute the write, commit"
+audit_ok: "audit: executed=true, terminal_status=succeeded"
+emit_ok: "tool_result ok=true, approved=true, write_outcome" { shape: oval }
+
+audit_no: "audit: executed=false, terminal_status=decision"
+kind: "requested_task_mutation?" { shape: diamond }
+timeout: "timeout: return a bounded\n'not approved (timed out)' string\nturn continues" { shape: oval }
+side: "false — optional side effect:\nreturn 'Optional side effect skipped…'\ntool loop continues" { shape: oval }
+denied: "true — raise WriteDenied\n(tool, operation, decision, task_context)"
+abort: "aborts agent.run; chat_service yields\ndenied.final_answer() naming the operation\nand the requested scope" { shape: oval }
+
+call -> pre
+pre -> mem
+mem -> refuse_m: "yes"
+mem -> safety: "no"
+safety -> block: "block"
+safety -> judge: "allow / requires_care"
+judge -> card
+card -> wait
+wait -> approve: "approved"
+wait -> audit_no: "denied or timeout"
+approve -> audit_ok
+audit_ok -> emit_ok
+audit_no -> timeout: "timeout"
+audit_no -> kind: "denied"
+kind -> side: "false"
+kind -> denied: "true"
+denied -> abort

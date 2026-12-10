@@ -1,0 +1,144 @@
+name: Native desktop builds
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-desktop:
+    name: macOS arm64 Electron bundle
+    runs-on: macos-26
+    timeout-minutes: 40
+    concurrency:
+      group: midinero-macos-desktop-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+
+      - name: Install pinned uv
+        run: node scripts/install-ci-uv.mjs
+
+      - name: Set up pinned pnpm
+        run: |
+          corepack enable
+          corepack install --global pnpm@11.22.0
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install locked application dependencies
+        run: |
+          uv sync --frozen --directory backend
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir desktop install --frozen-lockfile
+
+      - name: Use locked Python CA bundle
+        run: |
+          echo "SSL_CERT_FILE=$(backend/.venv/bin/python -c 'import certifi; print(certifi.where())')" >> "$GITHUB_ENV"
+
+      - name: Install Playwright Chromium
+        run: pnpm --dir frontend exec playwright install chromium
+
+      - name: Shared native test gate
+        run: uv run --directory backend --frozen python ../scripts/run_tests.py
+
+      - name: Build native payload
+        run: backend/.venv/bin/python scripts/build_payload.py
+
+      - name: Check native payload and copied bundle
+        run: |
+          ./scripts/run-payload-check.sh
+          pnpm --dir desktop bundle
+          ./scripts/run-bundle-check.sh
+
+  windows-desktop:
+    name: Windows x64 Electron bundle and installer
+    runs-on: windows-2025
+    timeout-minutes: 45
+    concurrency:
+      group: midinero-windows-desktop-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+
+      - name: Install pinned uv
+        run: node scripts/install-ci-uv.mjs
+
+      - name: Set up pinned pnpm
+        run: |
+          corepack enable
+          corepack install --global pnpm@11.22.0
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install locked application dependencies
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          uv sync --frozen --directory backend
+          pnpm.cmd --dir frontend install --frozen-lockfile
+          pnpm.cmd --dir desktop install --frozen-lockfile
+
+      - name: Use locked Python CA bundle
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $certifi = & backend\.venv\Scripts\python.exe -c "import certifi; print(certifi.where())"
+          "SSL_CERT_FILE=$certifi" >> $env:GITHUB_ENV
+
+      - name: Install Playwright Chromium
+        run: pnpm.cmd --dir frontend exec playwright install chromium
+
+      - name: Shared native test gate
+        run: uv run --directory backend --frozen python ../scripts/run_tests.py
+
+      - name: Build native payload
+        run: backend\.venv\Scripts\python.exe scripts\build_payload.py
+
+      - name: Check native payload
+        run: uv run --project backend --frozen python scripts/check_payload.py
+
+      - name: Run copied-bundle suite
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm.cmd --dir desktop exec node bundle.js --app-version 0.1.0
+          node.exe scripts\run-windows-bundle-check.mjs
+
+      - name: Build isolated test installers and verify upgrade lifecycle
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $python = "backend\.venv\Scripts\python.exe"
+          $first = "desktop\dist\installer-0.1.0"
+          $upgrade = "desktop\dist\installer-0.1.1"
+          & $python scripts\build_windows_installer.py --test-install --output $first
+          pnpm.cmd --dir desktop exec node bundle.js --app-version 0.1.1
+          & $python scripts\build_windows_installer.py --test-install --output $upgrade
+          node.exe scripts\run-windows-installer-check.mjs `
+            "$first\midinero-0.1.0-windows-x64-setup.exe" `
+            "$upgrade\midinero-0.1.1-windows-x64-setup.exe"

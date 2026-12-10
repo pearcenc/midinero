@@ -1,0 +1,14 @@
+# backend/.cooldown-allowlist
+#
+# Cooldown-policy bypass allowlist for scripts/check_cooldown.py.
+#
+# A version listed here is exempt from the 7-day release cooldown. This is the
+# documented fast-track for security/CVE patches and other pre-approved
+# versions. Specify the exact locked version, optionally followed by a reason:
+#
+#     package==1.2.3        # CVE-2026-0001 patch
+#     otherpkg==4.5.6
+#
+# Blank lines and `#` comment lines are ignored. Add entries only for a
+# deliberate, reviewed reason (see docs/supply-chain.md).
+certifi==2026.10.23 # eMudhra/emSign CA compromise remediation (homelab #0080)

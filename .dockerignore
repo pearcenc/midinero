@@ -1,0 +1,64 @@
+# What never belongs in the build context (story #0214).
+#
+# Two reasons, and the second is the important one: a smaller context is faster,
+# and a secret that is not in the context cannot end up in a layer. `.env` is
+# excluded here as well as being absent from every COPY, because "no secret is
+# baked into a layer" should not depend on the Dockerfile being read carefully.
+
+# ---- secrets and local configuration ----
+.env
+.env.*
+!.env.example
+*.pw
+.moneypw
+**/*.[mM][nN][yY]
+**/*.[mM][bB][fF]
+**/*.[qQ][fF][xX]
+**/*.[oO][fF][xX]
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite-*
+**/*.sqlite3
+**/*.sqlite3-*
+
+# ---- installed or generated, never copied in ----
+**/node_modules/
+**/.venv/
+frontend/dist/
+backend/vendor/
+backend/.build/
+# The image fetches and verifies its own pinned Pyodide and Deno (#0401).
+sandbox/vendor/
+sandbox/tests/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+**/.coverage
+**/htmlcov/
+
+# ---- test and evaluation artifacts ----
+backend/tests/
+frontend/e2e/*
+# The unit-tested API target helper is also checked by vue-tsc during build.
+!frontend/e2e/api-target.ts
+frontend/test-results/
+frontend/playwright-report/
+frontend/.playwright-headed/
+.playwright-cli/
+.eval/
+downloads/
+
+# ---- repository furniture the image has no use for ----
+.git/
+.github/
+.claude/
+issues/
+docs/
+scripts/
+*.md
+!README.md
+Makefile
+compose.yaml

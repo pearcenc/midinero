@@ -1,0 +1,104 @@
+title: { label: "midinero — backend layering and the two database paths" }
+
+direction: down
+
+fe: "frontend (Vue 3 + Vite + TS strict)" {
+  views: "views/\nAccounts, Ledger (+ HELOC summary), LedgerSearch,\nBills, Forecast, Budget, Report, Import, ImportMoney, Settings"
+  comps: "components/\nChatPanel, ChatSubTurnBubble, WorkflowHelp, LedgerVirtualScroll,\nHelocSummary, HelocSnapshotDialog, forecast/*, dialogs"
+  stores: "stores/ (Pinia)\naccounts, ledger Search, forecast, recurring,\nlabels, payees, chat, dataSync, privacy, workflowHelp"
+  utils: "utils/\nmoney.ts + moneyFormat.ts (format/mask), chatHtml.ts (DOMPurify),\nreportDownload.ts (verified inline runtime + opaque sandbox)"
+  theme: "styles/theme.css\n--color-* / --space-* / .mn-*"
+}
+
+routes: "route — app/api/*.py (HTTP only, no business logic)" {
+  r1: "accounts, ledger, ledger_search, payees, labels"
+  r2: "recurring, forecast, budget, imports, import_money"
+  r3: "chat (SSE + grants), settings, test_support"
+  r4: "reports (reviewed session-scoped frames)"
+}
+
+main: "app/main.py\nrouter mounting, lifespan, /health (incl. agent_sql)"
+desktop_auth: "app/desktop_auth.py\ndesktop-only per-launch token gate\nGeneral: token required (default), localhost port 0 (automatic)"
+
+spa: "app/spa.py — the built frontend, mounted LAST\nonly when MIDINERO_STATIC_DIR is set\nSPA fallback (200 index.html); reserved API prefixes keep their 404\noutside enforce_read_only: a Mount is not a path operation"
+
+svc: "service — app/services.py, app/forecast_service.py, app/budget_service.py, app/reports.py\norchestrates; composes derivations + repositories; no SQL"
+
+pure: "pure derivation functions (no I/O, 100% covered)" {
+  money: "money.py"
+  fc: "forecast.py (cc_payoff)"
+  budget: "budget.py (current plan vs actual)"
+  reports: "report_review.py + report_frame.py + report_protocol.py\nreview, srcdoc/CSP, bounded edits/reads/diagnostics"
+  rec: "recurring.py, cadence.py"
+  led: "ledger.py, balance.py"
+  hel: "heloc.py (amount owed, availability,\nutilization, sentinel dates, staleness)"
+  ofx: "ofx.py (OFX-SGML)"
+  imp: "importplan.py, matching.py"
+  mny: "mnymoney/schema.py, mnymoney/bills.py"
+}
+
+repo: "repository — app/repositories.py\nthe only layer that uses the app session"
+
+dbmod: "app/db.py\nSQLAlchemy async engine + session factory\nconnect pragmas: foreign_keys, WAL, busy_timeout,\nsynchronous=FULL, Unicode lower()"
+
+pg: "SQLite — one file (#0303)" {
+  public: "accounts (+ HELOC terms), heloc_snapshots,\nledger_entries, labels, recurring_*, chat_*, memories,\napplication_settings, money_import_record, …"
+  rep: "agent_reporting_* curated views\naccounts (+ HELOC derivations), ledger_entries,\nrecurring_*, labels, payees, import/latest-import\n(app/reporting.py)"
+}
+
+chat: "AI chat agent (see docs/ai-chat.md)" {
+  atools: "app/agent_tools.py\nDATA_TOOL_ALLOWLIST — route-equivalent\nfor the model; reuses services + schemas"
+  gate: "tool_safety -> safety_judge -> chat_grant\n(human approval on every write)"
+  sqlq: "app/sql_query.py\nOWN sqlite3 connection to the same file\nmode=ro + query_only + authorizer\nstatement/lock/row/byte bounds"
+}
+
+out: "bounded outbound reach" {
+  tav: "web_search.py -> the Codex provider's hosted search\n(public internet, read; bounded per turn, audited)"
+  pyv: "pyvisor_client.py -> Pyvisor (no network inside)"
+  local: "sandbox.py + sandbox_hosts.py -> local Pyodide\n(Electron renderer or Deno; no network)"
+}
+
+cfg: "configuration: environment, per file, app-wide (#0197, #0425)" {
+  env: "app/config.py (env, read once at import)\nconnections + credentials, identity/role map,\npyvisor bounds, test_mode — NOT rewritable at runtime"
+  rt: "app/runtime_settings.py\nregistry + validation + per-request snapshot\none-shot adoption of retired MIDINERO_* vars"
+  file: "app/settings_file.py -> settings.json (app-wide)\nmodel routes + efforts, provider + endpoints,\nsandbox_backend, desktop port + token, budgets,\nhelp_dismissals — never in a database (#0425)"
+  diag: "app/config_diagnostics.py\nnon-secret settings + source, masked URLs\n(System tab; never emits a secret)"
+}
+
+settings_row: "application_settings singleton (per file)\nquery_financial_data_enabled (on)\n-> decides whether build_agent registers SQL\nlocal_timezone -> the books' date basis\n(editable, no restart)"
+
+fe.stores -> desktop_auth: "HTTP / SSE; mask held in memory"
+desktop_auth -> routes
+desktop_auth -> spa: "static files are gated too"
+main -> spa: "registered after every router"
+spa -> fe: "serves the built bundle (pnpm build → frontend/dist)"
+routes -> main
+routes -> svc
+svc -> pure
+svc -> repo
+repo -> dbmod
+dbmod -> pg.public
+chat.atools -> svc: "reuse — never re-implement money/sign/transfer"
+chat.atools -> chat.gate
+chat.gate -> svc: "only on approval"
+chat.atools -> chat.sqlq: "query_financial_data"
+chat.sqlq -> pg.rep: "read-only connection + reporting authorizer"
+pg.rep -> pg.public: "views read from"
+chat.atools -> out.tav
+chat.atools -> out.pyv: "pyvisor"
+chat.atools -> out.local: "pyodide"
+settings_row -> chat.atools
+settings_row -> cfg.rt: "read per request"
+cfg.file -> cfg.rt: "reread when it changes"
+cfg.file -> chat.atools: "sandbox_backend"
+cfg.file -> desktop_auth: "token required?"
+cfg.rt -> dbmod
+cfg.rt -> chat.atools: "model routes, budgets, search bound"
+cfg.env -> cfg.diag
+cfg.rt -> cfg.diag
+cfg.diag -> routes.r3: "read-only, both roles"
+settings_row -> pg.rep: "local_today()\nreads local_timezone"
+routes.r3 -> settings_row: "GET/PATCH /api/settings/*\n(per-file fields)"
+routes.r3 -> cfg.file: "GET/PATCH /api/settings/*\n(app-wide fields)"
+routes.r3 -> chat.atools
+pure -> repo: "NEVER imports (layering violation)" { style.stroke-dash: 4 }

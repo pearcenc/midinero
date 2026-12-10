@@ -1,0 +1,71 @@
+title: { label: "Which layer may touch the database?" }
+
+direction: down
+
+start: "I need to read or write persisted data" { shape: oval }
+who: "who is asking?" { shape: diamond }
+
+http: "an HTTP request from the app UI"
+agentq: "the AI chat agent"
+
+route: "route (app/api/*.py)\nparse the request, call a service, render the response"
+desktop_auth: "desktop_auth.py — desktop HTTP only\nper-launch token required by default\nGeneral may explicitly allow tokenless localhost access"
+biz: "any business logic here?" { shape: diamond }
+viol1: "LAYERING VIOLATION\nmove it into a service" { shape: oval; style.stroke-width: 3 }
+
+svc: "service (app/services.py, forecast_service.py, budget_service.py)\ncompose derivations + repositories"
+sql_in_svc: "raw SQL in the service?" { shape: diamond }
+viol2: "LAYERING VIOLATION\nSQL belongs in a repository" { shape: oval; style.stroke-width: 3 }
+
+deriv: "pure derivation function\n(money, forecast, budget, recurring, ledger, ofx, matching, mnymoney)"
+imports_io: "does it import db / httpx / requests?" { shape: diamond }
+viol3: "LAYERING VIOLATION\na derivation may not import I/O" { shape: oval; style.stroke-width: 3 }
+
+repo: "repository (app/repositories.py)\nthe only layer using the SQLAlchemy session"
+pgpub: "SQLite — one file (#0303)\nread/write through app/db.py" { shape: cylinder }
+
+mutate: "is it a mutation?" { shape: diamond }
+tool: "domain agent tool (app/agent_tools.py)\nallowlisted; reuses services + schemas"
+gate: "tool_safety -> safety_judge ->\napproval card -> human decision" { shape: diamond }
+noop: "nothing is written" { shape: oval }
+
+analyse: "ordinary filtering, joins, grouping,\nor exact arithmetic over financial rows?" { shape: diamond }
+sqltool: "query_financial_data (app/sql_query.py)\nSEPARATE read-only sqlite3 connection\n— deliberately bypasses db.py and repositories"
+bounds: "validate_financial_sql: reject mutation, DDL,\nstacked statements, catalog, quoted identifiers,\nand any relation outside the surface"
+txn: "mode=ro handle + query_only + authorizer,\nstatement/lock/row/column/cell/byte bounds"
+pgrep: "agent_reporting_* curated views\n+ agent_reporting_forecast, materialized\nper query from build_forecast" { shape: cylinder }
+over: "result exceeds a bound?" { shape: diamond }
+narrow: "fail and ask for aggregation/narrowing\nNEVER a silent partial result" { shape: oval }
+
+start -> who
+who -> http
+who -> agentq
+
+http -> desktop_auth
+desktop_auth -> route
+route -> biz
+biz -> viol1: "yes"
+biz -> svc: "no"
+svc -> sql_in_svc
+sql_in_svc -> viol2: "yes"
+sql_in_svc -> deriv: "no"
+deriv -> imports_io
+imports_io -> viol3: "yes"
+imports_io -> repo: "no"
+repo -> pgpub
+
+agentq -> analyse
+analyse -> sqltool: "yes — read only"
+analyse -> mutate: "no"
+mutate -> tool: "yes"
+mutate -> tool: "no — a bounded domain read"
+tool -> gate: "write"
+gate -> noop: "denied / timeout"
+gate -> svc: "approved"
+tool -> svc: "read"
+
+sqltool -> bounds
+bounds -> txn
+txn -> pgrep
+pgrep -> over
+over -> narrow: "yes"

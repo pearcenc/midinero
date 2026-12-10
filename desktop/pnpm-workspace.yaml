@@ -1,0 +1,31 @@
+# pnpm workspace + settings file for the desktop shell — pnpm 11.x.
+# pnpm 11 reads non-auth settings ONLY from this file (or the global config),
+# not from .npmrc.
+#
+# This repository has two pnpm projects, `frontend/` and `desktop/`, each with
+# its own lockfile. The cooldown below must equal the one in
+# `frontend/pnpm-workspace.yaml`: two values for one policy is two values that
+# can disagree, so `backend/tests/test_desktop_shell.py` asserts they are the
+# same number. See docs/supply-chain.md.
+
+# Release cooldown (AC.9), 7 days in minutes. pnpm refuses to *resolve* a
+# version published inside the window, and `pnpm install --frozen-lockfile`
+# audits every entry of the committed pnpm-lock.yaml against it.
+minimumReleaseAge: 10080
+
+# The CVE fast-track: a package listed here is exempt from the window above;
+# remove each reviewed exception once its fixed release ages past the window.
+minimumReleaseAgeExclude:
+  - electron # GHSA-2p8c-gr87-2676 and related Electron advisories
+  - undici # GHSA-4qv8-2p9j-2685 and related Undici advisories
+
+# Remove this override once typescript-eslint accepts the patched version.
+overrides:
+  'minimatch@>=9.0.0 <11.0.10': 11.0.10 # GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4
+
+# Electron's postinstall downloads the prebuilt binary for this platform; the
+# packager and esbuild are the other two that genuinely need to run. Everything
+# else keeps its build scripts blocked (supply-chain default in pnpm 11).
+allowBuilds:
+  electron: true
+  esbuild: true

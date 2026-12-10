@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "/report-runtime/echarts.min.js",
+      "kind": "script",
+      "library": "echarts",
+      "provides": "echarts",
+      "source": "echarts/dist/echarts.min.js",
+      "description": "Apache ECharts, the version the frontend lockfile pins. Load it before any script that calls mn.chart."
+    },
+    {
+      "path": "/report-runtime/report.css",
+      "kind": "stylesheet",
+      "source": "src/report-runtime/report.css",
+      "description": "The report stylesheet. The pane injects it, so a page need not link it."
+    },
+    {
+      "path": "/report-runtime/bridge.js",
+      "kind": "script",
+      "provides": "mn",
+      "source": "src/report-runtime/bridge.ts",
+      "description": "The pane's bridge and the mn helpers. The pane injects it; never load it yourself."
+    }
+  ]
+}

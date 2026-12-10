@@ -1,0 +1,41 @@
+title: { label: "Database topology — one file, and the disposable ones a test gets" }
+
+direction: down
+
+cfg: "MIDINERO_DATABASE_URL\nread by app/config.py; unset -> <app dir>/midinero.db\nthe desktop shell sets it to the file\nchosen from File > New / Open (#0426)"
+
+app: "backend app runtime" {
+  engine: "app/db.py\nSQLAlchemy async engine + session factory\nconfigure_sqlite_engine applies, per connection:\nforeign_keys=ON, WAL, busy_timeout=5000,\nsynchronous=FULL, Unicode lower()"
+  repo: "app/repositories.py\nthe only layer that uses that session"
+  migrate: "app/migrate.py (make migrate)\nalembic upgrade head, committed once"
+  lock: "app/dbfile.py\n<file>.lock: one backend per file,\nheld by migrate and the lifespan;\nread-only check before opening (#0426)"
+  version: "app/schema_version.py\nrefuses to serve a schema behind OR ahead of head"
+}
+
+file: "the application database — one SQLite file" {
+  db: "midinero.db (+ -wal, -shm)\ngitignored: somebody's financial records" { shape: cylinder }
+  schema: "0001_baseline and the revisions after it\ncompared back against Base.metadata every test run"
+}
+
+tests: "every test path gets its own file" {
+  backend: "the backend suite's own file\ncreated and deleted by run_tests.py backend" { shape: cylinder }
+  e2e: "the e2e suite's own file\ncreated and deleted by run_tests.py e2e" { shape: cylinder }
+}
+
+guard: "scripts/disposable_db.py — THE ONE RULE\na test may open a file named *.test.db, or memory,\nand write a settings file named *.test.json (#0425)\nchecked by the runners AND by tests/conftest.py\nat collection, before anything is deleted" { style.stroke-width: 3 }
+
+settings: "<app dir>/settings.json (#0425)\napp-wide settings, never in a database" { shape: page }
+
+cfg -> app.engine
+app.engine -> app.repo
+app.repo -> file.db: "read/write"
+app.migrate -> file.schema
+app.lock -> file.db: "exclusive OS lock"
+app.engine -> settings: "app-wide settings"
+file.schema -> file.db
+app.version -> file.schema: "or refuse to serve"
+guard -> tests.backend
+guard -> tests.e2e
+tests.backend -> app.engine: "MIDINERO_DATABASE_URL for the run"
+tests.e2e -> app.engine
+guard -> file.db: "REFUSES — never a test target" { style.stroke-dash: 4; style.stroke-width: 3 }

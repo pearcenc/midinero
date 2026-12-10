@@ -1,0 +1,3 @@
+# Reviewed, time-boxed OSV advisory ignores (docs/supply-chain.md § Advisory
+# ignores). Every entry needs an ignoreUntil and a reason; when it lapses the
+# gate fails again and the entry must be re-reviewed or removed (#0434).

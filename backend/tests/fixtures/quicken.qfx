@@ -1,0 +1,225 @@
+OFXHEADER:100
+DATA:OFXSGML
+VERSION:102
+SECURITY:NONE
+ENCODING:USASCII
+CHARSET:1252
+COMPRESSION:NONE
+OLDFILEUID:NONE
+NEWFILEUID:NONE
+
+<OFX>
+	<SIGNONMSGSRSV1>
+		<SONRS>
+			<STATUS>
+				<CODE>0
+				<SEVERITY>INFO
+			</STATUS>
+			<DTSERVER>20210113120000
+			<LANGUAGE>ENG
+			<FI>
+				<ORG>DI
+				<FID>253177117
+			</FI>
+			<INTU.BID>4990
+			<INTU.USERID>9000000201
+		</SONRS>
+	</SIGNONMSGSRSV1>
+	 <BANKMSGSRSV1>
+		<STMTTRNRS>
+			<TRNUID>9000000201
+			<STATUS>
+				<CODE>0
+				<SEVERITY>INFO
+			</STATUS>
+
+			<STMTRS>
+				<CURDEF>USD
+
+					<BANKACCTFROM>
+							<BANKID>253177117
+							<ACCTID>9000000201
+							<ACCTTYPE>CHECKING
+					</BANKACCTFROM>
+
+				<BANKTRANLIST>
+					<DTSTART>20210101120000
+					<DTEND>20210112120000
+
+
+						<STMTTRN>
+							<TRNTYPE>CREDIT
+							<DTPOSTED>20210112120000
+							<TRNAMT>10.01
+							<FITID>fixture-2-0001
+							<NAME>Sample Payee 1
+							<MEMO>Sample Memo 1
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>CREDIT
+							<DTPOSTED>20210112120000
+							<TRNAMT>10.02
+							<FITID>fixture-2-0002
+							<NAME>Sample Payee 2
+							<MEMO>Sample Memo 2
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>DEBIT
+							<DTPOSTED>20210111120000
+							<TRNAMT>-10.03
+							<FITID>fixture-2-0003
+							<NAME>Sample Payee 3
+							<MEMO>Sample Memo 3
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>DEBIT
+							<DTPOSTED>20210110120000
+							<TRNAMT>-10.04
+							<FITID>fixture-2-0004
+							<CHECKNUM>1001
+							<NAME>Sample Payee 4
+							<MEMO>Sample Memo 4
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>CREDIT
+							<DTPOSTED>20210110120000
+							<TRNAMT>10.05
+							<FITID>fixture-2-0005
+							<NAME>Sample Payee 5
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>DEBIT
+							<DTPOSTED>20210110120000
+							<TRNAMT>-10.06
+							<FITID>fixture-2-0006
+							<NAME>Sample Payee 6
+							<MEMO>Sample Memo 5
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>DEBIT
+							<DTPOSTED>20210109120000
+							<TRNAMT>-10.07
+							<FITID>fixture-2-0007
+							<NAME>Sample Payee 7
+							<MEMO>Sample Memo 6
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>DEBIT
+							<DTPOSTED>20210109120000
+							<TRNAMT>-10.08
+							<FITID>fixture-2-0008
+							<NAME>Sample Payee 8
+							<MEMO>Sample Memo 7
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>DEBIT
+							<DTPOSTED>20210108120000
+							<TRNAMT>-10.09
+							<FITID>fixture-2-0009
+							<NAME>Sample Payee 9
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>CREDIT
+							<DTPOSTED>20210107120000
+							<TRNAMT>10.01
+							<FITID>fixture-2-0010
+							<NAME>Sample Payee 1
+							<MEMO>Sample Memo 1
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>CREDIT
+							<DTPOSTED>20210107120000
+							<TRNAMT>10.02
+							<FITID>fixture-2-0011
+							<NAME>Sample Payee 2
+							<MEMO>Sample Memo 2
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>DEBIT
+							<DTPOSTED>20210106120000
+							<TRNAMT>-10.10
+							<FITID>fixture-2-0012
+							<NAME>Sample Payee 10
+							<MEMO>Sample Memo 8
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>DEBIT
+							<DTPOSTED>20210105120000
+							<TRNAMT>-10.10
+							<FITID>fixture-2-0013
+							<NAME>Sample Payee 11
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>DEBIT
+							<DTPOSTED>20210104120000
+							<TRNAMT>-10.11
+							<FITID>fixture-2-0014
+							<NAME>Sample Payee 12
+							<MEMO>Sample Memo 9
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>DEBIT
+							<DTPOSTED>20210104120000
+							<TRNAMT>-10.12
+							<FITID>fixture-2-0015
+							<NAME>Sample Payee 13
+							<MEMO>Sample Memo 10
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>CREDIT
+							<DTPOSTED>20210103120000
+							<TRNAMT>10.13
+							<FITID>fixture-2-0016
+							<NAME>Sample Payee 5
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>DEBIT
+							<DTPOSTED>20210102120000
+							<TRNAMT>-10.14
+							<FITID>fixture-2-0017
+							<NAME>Sample Payee 6
+							<MEMO>Sample Memo 11
+						</STMTTRN>
+
+						<STMTTRN>
+							<TRNTYPE>DEBIT
+							<DTPOSTED>20210102120000
+							<TRNAMT>-10.15
+							<FITID>fixture-2-0018
+							<NAME>Sample Payee 14
+							<MEMO>Sample Memo 12
+						</STMTTRN>
+
+				</BANKTRANLIST>
+
+				<LEDGERBAL>
+					<BALAMT>10.01
+					<DTASOF>20210113120000
+				</LEDGERBAL>
+
+				<AVAILBAL>
+					<BALAMT>10.01
+					<DTASOF>20210113120000
+				</AVAILBAL>
+
+			</STMTRS>
+		</STMTTRNRS>
+	</BANKMSGSRSV1>
+
+</OFX>

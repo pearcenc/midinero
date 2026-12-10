@@ -1,0 +1,78 @@
+{
+  "//": "The local Python sandbox's pinned pieces (#0400, #0401). sandbox/fetch.py downloads exactly these bytes into sandbox/vendor/ and refuses anything whose SHA-256 differs; scripts/check_supply_chain.py checks the pins and the cooldown.",
+  "format_version": 1,
+
+  "pyodide": {
+    "//": "The npm tarball carries the core runtime. Its pyodide-lock.json is the upstream package index; each wheel below must match it too.",
+    "version": "314.0.7",
+    "python": "3.14.2",
+    "published_at": "2026-09-14",
+    "tarball": {
+      "url": "https://registry.npmjs.org/pyodide/-/pyodide-314.0.7.tgz",
+      "sha256": "66b7949e5a0cba2250b586d7e368bf12fb482800748d182c4618254b685ffaa0"
+    },
+    "core": {
+      "pyodide.mjs": "6f1d60f7bf529beb300f0f47983c921d3982363640ba20af0e38efdddbc66109",
+      "pyodide.asm.mjs": "f7cdc8ece80678ceb712f8e65ebe6d3a83203a180c399865f49612a051693635",
+      "pyodide.asm.wasm": "cc36e3cab04fdfc9a63ff13eb52eae2b911bf46c025cc7b281f394bd3de1d5e6",
+      "python_stdlib.zip": "fa1957e5777068fc4f7437f96d860ae2fbe9c19732ba06c84e004ec16dd7dd7a",
+      "pyodide-lock.json": "5dc2fc119108bc148c7457dc86e7675b5c87e1cafd420b9c34c1eaef7b36c010"
+    },
+    "package_base_url": "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/",
+    "packages": {
+      "numpy": {
+        "version": "2.4.6",
+        "file": "numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl",
+        "sha256": "a292c1f5d7d8a2208cd5e94fc467604c131cabcd2fc14fed6eefde121e7fabdf"
+      },
+      "pandas": {
+        "version": "3.0.2",
+        "file": "pandas-3.0.2-cp314-cp314-pyemscripten_2026_0_wasm32.whl",
+        "sha256": "45ff57772cc2f366a8582c7d3097cc4e6676342ecd5a3c08184a43462d5a02ae"
+      },
+      "python-dateutil": {
+        "version": "2.9.0.post0",
+        "file": "python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
+        "sha256": "9b13365edf9c188f570baf9c540bbb3029ada2a2dacb9694b3659941693ee9e5"
+      },
+      "pytz": {
+        "version": "2026.1.post1",
+        "file": "pytz-2026.1.post1-py2.py3-none-any.whl",
+        "sha256": "b8249d6450146e0b61e6d710dc02ebb35a904796c4c2f97fe87d4ac5872db36a"
+      },
+      "six": {
+        "version": "1.17.0",
+        "file": "six-1.17.0-py2.py3-none-any.whl",
+        "sha256": "228c50f73aa7addf2c2ccf2979c256802a59ab69cad8152b31b9443cc8140f42"
+      }
+    }
+  },
+
+  "deno": {
+    "//": "The host for the container and a checkout (#0401). 2.9.8 was inside the seven-day cooldown when this was pinned.",
+    "version": "2.9.7",
+    "published_at": "2026-09-17",
+    "assets": {
+      "darwin-aarch64": {
+        "file": "deno-aarch64-apple-darwin.zip",
+        "sha256": "5cd46d6268f6f78f5d88bdc7159d20bd44cdaa4b3303474839f87ec6fe7ae25c"
+      },
+      "darwin-x86_64": {
+        "file": "deno-x86_64-apple-darwin.zip",
+        "sha256": "95daaff11c116a52ad54785e7914c8e9c9cdcaba793c5ed929c74ca2d8e6259a"
+      },
+      "linux-aarch64": {
+        "file": "deno-aarch64-unknown-linux-gnu.zip",
+        "sha256": "c832298b1ad4422481334855f6003e0f54145762c5a134f20a489511d2f65bbf"
+      },
+      "linux-x86_64": {
+        "file": "deno-x86_64-unknown-linux-gnu.zip",
+        "sha256": "c6527f24f4b16031d3ae4fa9f658d5f11534c8d84ce7dc8502420280919c3490"
+      },
+      "windows-x86_64": {
+        "file": "deno-x86_64-pc-windows-msvc.zip",
+        "sha256": "a0c3101b4158d1dfb7d6a78a7bf0f3de80c96bb423c152beec8beb22786f2238"
+      }
+    }
+  }
+}

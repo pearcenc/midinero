@@ -1,0 +1,113 @@
+title: { label: "AI Chat — component view (data access, SQL analysis, reviewed labelling)" }
+
+direction: down
+
+frontend: "frontend (Vue 3)" {
+  view: "App.vue + ChatHistoryView.vue"
+  panel: "ChatPanel.vue\n(approval tables, controls, cited sources)"
+  bubble: "ChatSubTurnBubble.vue\n(collapsed Working text / tool call, args, row counts)"
+  store: "stores/chat.ts\n(subTurns, activity, web citations)"
+  sse: "api/chat.ts\n(SSE reader)"
+  html: "utils/chatHtml.ts\n(marked + DOMPurify at the edge)"
+}
+
+api: "app/api/chat.py — SSE stream + CRUD + grants" {
+  stream: "event_stream\n(single outbox consumer)"
+  grants_ep: "POST /grants/{id}/approved|denied"
+  turns: "chat_turns claim (409 on overlap)"
+}
+
+service: "app/chat_service.py — orchestration" {
+  run: "run_agent_response"
+  truth: "enforce_write_truth\n+ provider-failure recovery"
+  activity: "render_activity / build_history"
+}
+
+agent: "app/agent.py\nbuild_agent\nno_forbidden_tools guard"
+
+tools: "app/agent_tools.py — DATA_TOOL_ALLOWLIST" {
+  reads: "reads\nlist_accounts, get_account (incl. HELOC terms),\nquery_financial_data, list_recurring,\nread_forecast (compute only), read_budget, list_labels"
+  sql: "query_financial_data"
+  writes: "gated writes\nledger, recurring, labels, set_labels_batch"
+  sandbox_t: "sandbox toolbox\n(one backend: pyodide / pyvisor)\nrun_python | run_bash_cmd"
+}
+
+search: "app/web_search.py — HostedWebSearch\n(search_enabled, Responses provider only)\nattached per request, withdrawn at the per-turn bound,\nweb_search_call items -> audit + frames"
+
+gates: "write gating" {
+  safety: "app/tool_safety.py\npure gate (100% covered)"
+  judge: "app/safety_judge.py\nstructured proposal only"
+  grant: "app/chat_grant.py\nPendingApprovalBroker\nstructured WriteDenied"
+}
+
+runtime: "app/tool_runtime.py\nChatDataRuntime: deps, outbox, audit,\nread cache + write outcomes"
+
+egress: "outbound reach" {
+  pyvisor: "app/pyvisor_client.py + sandbox_inputs.py\n-> Pyvisor (no network inside)"
+}
+
+sbx: "app/sandbox.py — Sandbox interface" {
+  local: "LocalSandbox\nper-chat folder beside the database\n(list/read/write/inputs stay in the backend)"
+  hosts: "app/sandbox_hosts.py\nElectron hidden renderer (fd 3 channel)\nor Deno (no net/write/run/env)"
+  worker: "sandbox/worker.mjs\nPyodide 314 worker, pinned files"
+}
+
+data: "SQLite — one file" {
+  app_db: "app session (SQLAlchemy)\nchat_sessions, chat_turns,\nchat_messages, chat_tool_calls,\napplication_settings\n(retained memories + memories_fts; no agent access)"
+  ro: "app/sql_query.py\nseparate read-only sqlite3 connection\n-> agent_reporting_* views + forecast relation"
+}
+
+seam: "app/llm.py + app/codex_profile.py\nprovider + credential from ~/.codex (CODEX_HOME)\nchat model + effort (route_for)\napp/model_catalog.py: the model list"
+
+model: "Codex profile's provider\n(OpenAI API or ChatGPT backend)\nruns the hosted web_search" { shape: cloud }
+
+frontend.sse -> api.stream: "SSE"
+frontend.store -> api.grants_ep: "approve / deny"
+api.stream -> service.run
+api.turns -> service.run
+service.run -> agent: "general tool build (session + role gates)"
+service.run -> service.truth: "final answer"
+agent -> tools: "register allowlisted subset"
+agent -> seam: "build_model"
+gates.judge -> seam: "build_model"
+seam -> model: "generation + tool loop"
+tools -> runtime: "deps, audit, read cache"
+tools.writes -> gates.safety
+gates.safety -> gates.judge
+gates.judge -> gates.grant
+gates.grant -> api.stream: "approval_request"
+gates.grant -> service.run: "WriteDenied (requested mutation only)"
+agent -> search: "capability"
+search -> runtime: "audit + tool frames"
+tools.sandbox_t -> egress.pyvisor: "pyvisor"
+tools.sandbox_t -> sbx.local: "pyodide"
+sbx.local -> sbx.hosts: "run_python: files + code"
+sbx.hosts -> sbx.worker
+tools.sql -> data.ro
+tools.reads -> data.app_db
+tools.writes -> data.app_db
+service.activity -> data.app_db: "chat_messages.activity"
+service.run -> frontend.sse: "token / done / error / tool / approval_request /\ntool_result / subturn_*"
+frontend.sse -> frontend.store
+frontend.store -> frontend.panel
+frontend.store -> frontend.bubble
+frontend.panel -> frontend.html
+
+reports: "report artifacts (#0369–#0371)" {
+  route: "app/api/reports.py\nactive-session frame GET + render POST"
+  service: "app/reports.py\nreview before save and serve\noptimistic revisions + 50 retained\nrevision-scoped render waiters"
+  tools: "app/report_tools.py\nwrite/read/edit/check\nautonomous artifacts, exact report audit"
+  pure: "report_review.py + report_frame.py\nHTML/CSS/JS review; escaped srcdoc + CSP"
+  viewer: "ReportView.vue\nrevision history + diagnostics + mask reload\nprint relay; offline sandboxed HTML export"
+  runtime: "local versioned ECharts + mn bridge\nopaque sandbox, frame-src none\nno app/API/network/local-file access"
+}
+reports.tools -> reports.service
+reports.route -> reports.service
+reports.service -> reports.pure
+reports.pure -> reports.runtime: "trusted wrapper + untrusted srcdoc"
+
+agent -> reports.tools: "data-enabled builds, including ReadOnly"
+
+frontend.store -> reports.viewer: "active-session report_updated"
+reports.viewer -> reports.route: "revision GET + render feedback POST"
+reports.viewer -> reports.runtime: "opaque frame + fresh message channel"

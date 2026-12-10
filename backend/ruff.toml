@@ -1,0 +1,18 @@
+# Ruff lint + format configuration for the midinero backend.
+# See docs/linting.md for the rationale behind each setting.
+
+target-version = "py314"
+line-length = 88
+
+[lint]
+# Selected rule set: E/W (pycodestyle), F (pyflakes), I (isort), UP (pyupgrade),
+# B (bugbear), SIM (simplify), C4 (comprehensions).
+select = ["E", "W", "F", "I", "UP", "B", "SIM", "C4"]
+ignore = ["E501"]  # line length is enforced by the formatter, not E501
+
+[lint.isort]
+known-first-party = ["app"]
+
+[format]
+quote-style = "double"
+indent-style = "space"

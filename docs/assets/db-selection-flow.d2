@@ -1,0 +1,40 @@
+title: { label: "Which database am I about to touch?" }
+
+direction: down
+
+start: "I am about to run something that touches a database" { shape: oval }
+what: "what am I doing?" { shape: diamond }
+
+t_tests: "running tests\n(run_tests.py / make test)"
+t_dev: "interactive dev loop\n(make dev), or make migrate"
+t_image: "running the container image"
+t_desktop: "the desktop app"
+
+test_db: "a disposable *.test.db the runner creates,\nmigrates, and deletes afterwards" { shape: oval }
+dev_db: "MIDINERO_DATABASE_URL\nunset -> midinero.db beside the checkout\nmigrated to head first; never auto-deleted" { shape: oval }
+image_db: "MIDINERO_DATABASE_URL from the container's\nenvironment; no .env, no scripts" { shape: oval }
+desk_db: "the file chosen from File > New / Open,\nelse the last one opened, else <app dir>/midinero.db;\nchecked read-only before it is opened (#0426)" { shape: oval }
+
+named: "is the target named *.test.db (or in memory)?" { shape: diamond }
+refused: "REFUSED by scripts/disposable_db.py\nbefore anything is created or deleted" { shape: oval; style.stroke-width: 3 }
+
+sql: "does the AI agent need to read financial data with SQL?" { shape: diamond }
+ro: "app/sql_query.py — a read-only connection\nbehind the reporting authorizer (#0304)" { shape: oval }
+repo: "go through app/repositories.py\nand the SQLAlchemy session" { shape: oval }
+
+start -> what
+what -> t_tests
+what -> t_dev
+what -> t_image
+what -> t_desktop
+t_desktop -> desk_db
+desk_db -> sql
+t_tests -> named
+named -> test_db: "yes"
+named -> refused: "no — including midinero.db"
+t_dev -> dev_db
+t_image -> image_db
+dev_db -> sql
+test_db -> sql
+sql -> ro: "yes"
+sql -> repo: "no"

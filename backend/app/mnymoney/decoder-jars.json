@@ -1,0 +1,47 @@
+{
+  "comment": [
+    "The lockfile for the MS Money decoder's five Java artifacts (story #0213).",
+    "This is the same kind of file as backend/uv.lock and frontend/pnpm-lock.yaml:",
+    "the one place a dependency's exact bytes are pinned. Every digest below was",
+    "checked against Maven Central's own published .sha1/.sha256 for the same",
+    "coordinate at the time it was recorded. app/mnymoney/export.py verifies each",
+    "JAR against these before the JVM is handed a password, and refuses on a",
+    "mismatch rather than warning.",
+    "To change a version: edit the coordinate, download the artifact, compare its",
+    "sha256 with Maven Central's published digest, and record it here.",
+    "Each entry also records the SPDX licence it is redistributed under: the desktop bundle ships these JARs (#0313), and the file that pins the bytes is the right place to pin what carrying them requires."
+  ],
+  "repository": "https://repo1.maven.org/maven2",
+  "jars": [
+    {
+      "path": "com/healthmarketscience/jackcess/jackcess/4.0.5",
+      "file": "jackcess-4.0.5.jar",
+      "sha256": "909289f4c955378449685bd3e8468837dd751bd8d9338bf830ae1741c6a4afb2",
+      "license": "Apache-2.0"
+    },
+    {
+      "path": "com/healthmarketscience/jackcess/jackcess-encrypt/4.0.2",
+      "file": "jackcess-encrypt-4.0.2.jar",
+      "sha256": "7fdf5f09895038b1b2acb44294d0c1ffbcd0b9454964f6dc7171b6930bb085c4",
+      "license": "Apache-2.0"
+    },
+    {
+      "path": "org/apache/commons/commons-lang3/3.14.0",
+      "file": "commons-lang3-3.14.0.jar",
+      "sha256": "7b96bf3ee68949abb5bc465559ac270e0551596fa34523fddf890ec418dde13c",
+      "license": "Apache-2.0"
+    },
+    {
+      "path": "commons-logging/commons-logging/1.3.0",
+      "file": "commons-logging-1.3.0.jar",
+      "sha256": "66d3c980470b99b0c511dad3dfc0ae7b265ec1fb144e96bc0253a8a175fd34d9",
+      "license": "Apache-2.0"
+    },
+    {
+      "path": "org/bouncycastle/bcprov-jdk18on/1.77",
+      "file": "bcprov-jdk18on-1.77.jar",
+      "sha256": "dabb98c24d72c9b9f585633d1df9c5cd58d9ad373d0cd681367e6a603a495d58",
+      "license": "MIT"
+    }
+  ]
+}
