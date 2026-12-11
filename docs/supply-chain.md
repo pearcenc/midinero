@@ -305,15 +305,16 @@ deliberately. `desktop/runtime.json` is that place, and
 `backend/tests/test_build_payload.py` fails if the pinned interpreter drifts
 from `backend/.python-version` or if the JRE's module set widens without a diff.
 
-The owned-home device sign-in CLI (#0355) is pinned to release 0.160.1 for
+The owned-home device sign-in CLI (#0355) is pinned to release 0.174.0 for
 macOS, Windows and Linux on supported CPU architectures. The payload builder
 downloads its release archive, checks the committed SHA-256, and extracts only
 the expected binary. The Dockerfile fetches the Linux archive through BuildKit
 with a committed checksum, then installs that binary. A mismatched digest stops
-the build. Its version is checked again at sign-in, because device-code output
-is a CLI contract the supervisor parses. Update the release and all platform
-hashes together after the seven-day cooldown, reviewing the CLI's sign-in
-output contract and the fake-CLI tests in the same change.
+the build. The sign-in supervisor checks the device-code prompt at runtime.
+This also allows source checkouts to use an installed Codex CLI with a
+compatible prompt. Update the shipped release and all platform hashes together
+after the seven-day cooldown, reviewing the CLI's sign-in output contract and
+the fake-CLI tests in the same change.
 
 **A payload is built from the committed lockfile or not at all.** `uv export
 --locked` fails on a `uv.lock` that is not current for `pyproject.toml`, so a

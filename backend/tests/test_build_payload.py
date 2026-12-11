@@ -180,7 +180,7 @@ def test_runtime_notices_cover_the_pinned_components(tmp_path: Path) -> None:
 
 def test_codex_release_is_pinned_for_desktop_platforms() -> None:
     pin = build_payload.load_pin()
-    assert pin["codex"]["version"] == "0.160.1"
+    assert pin["codex"]["version"] == "0.174.0"
     for system, machine in (
         ("darwin", "arm64"),
         ("darwin", "x86_64"),
@@ -190,6 +190,14 @@ def test_codex_release_is_pinned_for_desktop_platforms() -> None:
         asset = build_payload.codex_asset(pin, system, machine)
         assert asset["file"].startswith("codex-")
         assert len(asset["sha256"]) == 64
+
+    dockerfile = (_REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert f"ARG CODEX_VERSION={pin['codex']['version']}\n" in dockerfile
+    for platform in ("linux-aarch64", "linux-x86_64"):
+        assert (
+            f"--checksum=sha256:{pin['codex']['assets'][platform]['sha256']}"
+            in dockerfile
+        )
 
 
 def test_codex_payload_accepts_only_the_verified_expected_binary(
@@ -205,7 +213,7 @@ def test_codex_payload_accepts_only_the_verified_expected_binary(
     archive_bytes = output.getvalue()
     pin = {
         "codex": {
-            "version": "0.160.1",
+            "version": "0.174.0",
             "assets": {
                 "macos-x86_64": {
                     "file": member + ".tar.gz",

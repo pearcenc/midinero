@@ -21,7 +21,7 @@ from app.models import ApplicationSettings
 
 FAKE_CLI = Path(__file__).parent / "fixtures" / "fake_codex.py"
 FAKE_CODE = "FAKE-C0DE1"
-FAKE_URL = "https://auth.example.test/codex/device"
+DEVICE_URL = "https://auth.openai.com/codex/device"
 READ_ONLY = {"X-Tailscale-User-LoginName": "guest@example.com"}
 
 
@@ -89,19 +89,22 @@ def test_cli_environment_cannot_use_the_external_home(tmp_path: Path) -> None:
     assert "OPENAI_API_KEY" not in result
 
 
+@pytest.mark.parametrize("cli_mode", ["approve", "newer-version"])
 async def test_device_code_is_one_time_and_next_call_sees_login(
-    owned_client, caplog: pytest.LogCaptureFixture
+    owned_client, caplog: pytest.LogCaptureFixture, cli_mode: str
 ) -> None:
     client, app_dir, _ = owned_client
+    (app_dir / "codex").mkdir(exist_ok=True)
+    (app_dir / "codex" / "fake-mode").write_text(cli_mode)
     caplog.set_level(logging.DEBUG)
     started = await client.post("/api/settings/codex/login")
     assert started.status_code == 200
     assert started.headers["cache-control"] == "no-store"
-    assert started.json()["verification_url"] == FAKE_URL
+    assert started.json()["verification_url"] == DEVICE_URL
     assert started.json()["user_code"] == FAKE_CODE
     pending = await client.get("/api/settings/codex/status")
     assert pending.json()["state"] == "pending"
-    assert FAKE_CODE not in pending.text and FAKE_URL not in pending.text
+    assert FAKE_CODE not in pending.text and DEVICE_URL not in pending.text
     (app_dir / "codex" / "fake-approve").touch()
 
     async def signed_in() -> bool:
@@ -164,27 +167,19 @@ async def test_sign_out_and_admin_gate(owned_client) -> None:
         assert "MIDINERO_DATABASE_URL" not in names
 
 
+@pytest.mark.parametrize("cli_mode", ["garbage", "wrong-url", "oversized"])
 async def test_unrecognised_output_fails_without_echoing_it(
-    owned_client,
+    owned_client, cli_mode: str
 ) -> None:
     client, app_dir, supervisor = owned_client
     (app_dir / "codex").mkdir(exist_ok=True)
-    (app_dir / "codex" / "fake-mode").write_text("garbage")
+    (app_dir / "codex" / "fake-mode").write_text(cli_mode)
     supervisor._output_timeout = 0.2
     response = await client.post("/api/settings/codex/login")
     assert response.status_code == 503
     assert "recognises" in response.json()["detail"]
-    assert "Something changed upstream" not in response.text
-
-
-async def test_version_mismatch_is_a_sanitized_failure(owned_client) -> None:
-    client, app_dir, _ = owned_client
-    (app_dir / "codex").mkdir(exist_ok=True)
-    (app_dir / "codex" / "fake-mode").write_text("wrong-version")
-    response = await client.post("/api/settings/codex/login")
-    assert response.status_code == 503
-    assert "version does not match" in response.json()["detail"]
-    assert "0.0.0" not in response.text
+    for output in ("Something changed upstream", "auth.example.test", FAKE_CODE):
+        assert output not in response.text
 
 
 async def test_expiry_and_shutdown_stop_the_fake_cli(owned_client) -> None:

@@ -141,6 +141,28 @@ To launch the Electron app from the checkout, build with
 then run `pnpm --dir desktop start`. For platform-specific payload, bundle
 and installer checks, see [The desktop app](#the-desktop-app).
 
+## Host-local launchers
+
+On a checkout with the Git-ignored launchers under `.local/`, run these from
+the repository root. Use `py -3` in place of `python3` on Windows if needed.
+
+| Mode | Command |
+| --- | --- |
+| Browser development | `python3 .local/run-browser-dev.py` |
+| Build and run the checkout's container | `python3 .local/run-container-build.py` |
+| Download and run the GHCR container | `python3 .local/run-container-download.py` |
+| Electron development | `python3 .local/run-electron-dev.py` |
+| Download and run packaged Electron | `python3 .local/run-electron-release.py` |
+
+Each launcher uses a fresh, writable SQLite snapshot for its session. The
+container download reports registry errors, and the packaged Electron launcher
+reports missing releases or platform ZIPs before copying the database. See
+`.local/README.md` for the host's SSH setup and launcher options.
+
+Run `python3 .local/clean-prod-copies.py` to preview cleanup under
+`~/.midinero-prod-copies/`. Add `--apply` to delete finished session
+directories, including their database copies, settings, and logs.
+
 ## Quick start (backend)
 
 ```sh
@@ -189,9 +211,10 @@ Alternatively, select **Custom Codex Profile** in Settings › AI Models and API
 midinero then uses its own profile under the application directory (`codex/`) and
 shows device sign-in controls there. The one-time code is shown only to the
 browser that starts sign-in; an administrator can cancel an attempt or sign
-out. The CLI is included in the desktop payload and container image. On a
-source checkout, install Codex CLI 0.160.1 or set `MIDINERO_CODEX_CLI` to that
-binary. This owned home persists alongside the database when the application
+out. The CLI is included in the desktop payload and container image. A source
+checkout uses `codex` on PATH or the executable set by `MIDINERO_CODEX_CLI`.
+Sign-in accepts releases that emit the supported OpenAI device-code prompt.
+This owned home persists alongside the database when the application
 directory is retained; protect that directory as you would any credential.
 The external profile remains managed with the Codex CLI.
 

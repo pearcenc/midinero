@@ -932,7 +932,7 @@ generically; its name and URL remain on the Admin-only management API.
   response from the stream). Nothing is stored server-side, so no reasoning
   item is replayed by id.
 - **Owned-home refresh** (#0356) runs only while midinero owns the selected Codex
-  home. The pinned CLI probes `codex debug models` inside a staging copy four
+  home. The configured CLI probes `codex debug models` inside a staging copy four
   minutes before token expiry. A platform file lock serializes refreshes across
   processes, and the validated `auth.json` is atomically replaced. Failed
   probes retry while the old token remains valid; an expired or revoked sign-in
@@ -945,10 +945,13 @@ generically; its name and URL remain on the Admin-only management API.
 `signed_out`, `pending`, `signed_in`, or `failed`, the authentication mode, a
 bounded reason if needed, and a code expiry when pending. It never reports a
 verification URL, device code, token, or account identity. The Admin-only
-`POST /api/settings/codex/login` starts the pinned CLI's
+`POST /api/settings/codex/login` starts the configured CLI's
 `codex login --device-auth` with fixed arguments and a minimal environment;
 its response carries the verification URL, code and expiry once with
-`Cache-Control: no-store`. A concurrent start gets 409. The Admin-only
+`Cache-Control: no-store`. Compatibility depends on the prompt. The supervisor
+requires the OpenAI device verification URL and a one-time code in the expected
+format. It rejects unrecognized output within a byte and time limit. A concurrent
+start gets 409. The Admin-only
 `DELETE /api/settings/codex/login` cancels a pending CLI process or signs out
 the owned home. All three routes require Admin; mutation requests also get
 409 when owned mode is off. Turning owned mode off cancels a pending attempt

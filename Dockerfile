@@ -15,7 +15,7 @@
 # syntax=docker/dockerfile:1
 
 # The release CLI signs in and refreshes only midinero's owned home (#0355).
-ARG CODEX_VERSION=0.160.1
+ARG CODEX_VERSION=0.174.0
 ARG TARGETARCH
 
 # Bookworm ships SQLite 3.40.1, whose authorizer refuses curated reporting views
@@ -27,12 +27,12 @@ ARG SQLITE_SHA3_256=b6ced585c750916b1052667239a12c25a7ff34e7f06e1e6e01ecb0427657
 
 FROM scratch AS codex-amd64
 ARG CODEX_VERSION
-ADD --checksum=sha256:9226581be592d18f7e7f740a352fdb63aa61e45e39f7eb9b09d3888c84bba33f \
+ADD --checksum=sha256:f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1 \
     https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-x86_64-unknown-linux-musl.tar.gz /codex.tar.gz
 
 FROM scratch AS codex-arm64
 ARG CODEX_VERSION
-ADD --checksum=sha256:f54dc5852042445bf41da3aa31156f3cb02f52c5a1a04074de73dc5598f7e1f7 \
+ADD --checksum=sha256:0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f \
     https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-aarch64-unknown-linux-musl.tar.gz /codex.tar.gz
 
 FROM codex-${TARGETARCH} AS codex-tarball
