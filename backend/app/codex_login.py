@@ -1,6 +1,6 @@
 """Sign midinero's private Codex home in from Settings (#0355).
 
-The server runs the pinned CLI's device-code sign-in,
+The server runs the configured CLI's device-code sign-in,
 ``codex login --device-auth``, itself.
 :class:`LoginSupervisor` is single-flight: one sign-in at a time. It reads the
 verification URL and one-time code from the CLI's stdout, hands them back
@@ -44,13 +44,13 @@ OUTPUT_TIMEOUT_SECONDS: Final = 30.0
 DEFAULT_CODE_MINUTES: Final = 15
 #: How long ``codex logout`` and ``codex login status`` may take.
 COMMAND_TIMEOUT_SECONDS: Final = 15.0
-CLI_VERSION: Final = "0.160.1"
+MAX_PROMPT_BYTES: Final = 16 * 1024
 
 #: SGR colour escapes: the CLI colours the URL and code when stdout is a pipe.
 _ANSI: Final = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_URL: Final = re.compile(r"^\s*(https://\S+)\s*$")
-_CODE: Final = re.compile(r"^\s*([A-Z0-9]{4,}-[A-Z0-9]{4,})\s*$")
-_EXPIRES: Final = re.compile(r"expires in (\d+) minutes?")
+_DEVICE_URL: Final = "https://auth.openai.com/codex/device"
+_CODE: Final = re.compile(r"[A-Z0-9]{4,}-[A-Z0-9]{4,}")
+_EXPIRES: Final = re.compile(r"expires in (\d{1,2}) minutes?")
 
 
 class LoginBusy(Exception):
@@ -85,19 +85,17 @@ def parse_device_auth(lines: Iterable[str]) -> tuple[str, str, int] | None:
     The URL and the code each sit alone on a line, possibly coloured; the
     expiry is in the prose above the code.
     """
-    url = code = None
+    found_url = False
     minutes = DEFAULT_CODE_MINUTES
     for raw in lines:
-        line = _ANSI.sub("", raw)
+        line = _ANSI.sub("", raw).strip()
         if expiry := _EXPIRES.search(line):
             minutes = int(expiry.group(1))
-        if url is None and (match := _URL.match(line)):
-            url = match.group(1)
-        elif url is not None and code is None and (match := _CODE.match(line)):
-            code = match.group(1)
-    if url is None or code is None:
-        return None
-    return url, code, minutes
+        if line == _DEVICE_URL:
+            found_url = True
+        elif found_url and _CODE.fullmatch(line):
+            return _DEVICE_URL, line, minutes
+    return None
 
 
 def cli_environment(home: Path, environ: Mapping[str, str]) -> dict[str, str]:
@@ -162,28 +160,6 @@ class LoginSupervisor:
             raise LoginUnavailable("the Codex CLI is not installed on this server")
         return [binary, *args]
 
-    async def _check_version(self) -> None:
-        """Refuse a different CLI output contract before issuing a device code."""
-        process = await asyncio.create_subprocess_exec(
-            *self._argv("--version"),
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            env=cli_environment(self.home, self._environ),
-            **console.NO_WINDOW,
-        )
-        try:
-            output, _ = await asyncio.wait_for(
-                process.communicate(), COMMAND_TIMEOUT_SECONDS
-            )
-        except TimeoutError as exc:
-            await _kill(process)
-            raise LoginUnavailable("the Codex CLI version check timed out") from exc
-        if process.returncode != 0 or output.decode("utf-8", "replace").strip() != (
-            f"codex-cli {CLI_VERSION}"
-        ):
-            raise LoginUnavailable("the Codex CLI version does not match this build")
-
     async def start(self, *, timeout: float | None = None) -> DeviceCode:
         """Start a sign-in and return its URL and code. Raises if one is pending.
 
@@ -203,7 +179,6 @@ class LoginSupervisor:
             raise LoginUnavailable("the midinero-owned Codex home cannot be a symlink")
         if os.name != "nt":
             self.home.chmod(0o700)
-        await self._check_version()
         argv = self._argv("login", "--device-auth")
         process = await asyncio.create_subprocess_exec(
             *argv,
@@ -213,9 +188,13 @@ class LoginSupervisor:
             env=cli_environment(self.home, self._environ),
             **console.NO_WINDOW,
         )
-        parsed = await self._read_code(process)
+        try:
+            parsed = await self._read_code(process)
+        except asyncio.CancelledError:
+            await _kill(process, drain=True)
+            raise
         if parsed is None:
-            await _kill(process)
+            await _kill(process, drain=True)
             reason = "the Codex CLI did not print a sign-in code this server recognises"
             self._set(Progress(state="failed", reason=reason))
             raise LoginUnavailable(reason)
@@ -237,7 +216,11 @@ class LoginSupervisor:
 
         async def _collect() -> tuple[str, str, int] | None:
             assert process.stdout is not None
+            remaining = MAX_PROMPT_BYTES
             while raw := await process.stdout.readline():
+                remaining -= len(raw)
+                if remaining < 0:
+                    return None
                 lines.append(raw.decode("utf-8", "replace"))
                 if (parsed := parse_device_auth(lines)) is not None:
                     return parsed
@@ -245,7 +228,7 @@ class LoginSupervisor:
 
         try:
             return await asyncio.wait_for(_collect(), self._output_timeout)
-        except TimeoutError:
+        except TimeoutError, ValueError:
             return None
 
     async def _supervise(
@@ -346,11 +329,14 @@ async def _drain_and_wait(process: asyncio.subprocess.Process) -> int:
     return await process.wait()
 
 
-async def _kill(process: asyncio.subprocess.Process) -> None:
+async def _kill(process: asyncio.subprocess.Process, *, drain: bool = False) -> None:
     if process.returncode is None:
         with contextlib.suppress(ProcessLookupError):
             process.kill()
-    await process.wait()
+    if drain:
+        await process.communicate()
+    else:
+        await process.wait()
 
 
 _supervisor: LoginSupervisor | None = None

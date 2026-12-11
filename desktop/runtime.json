@@ -8,31 +8,32 @@
   },
 
   "codex": {
-    "version": "0.160.1",
+    "//": "The upstream release was published 2026-12-04. Update after the seven-day cooldown.",
+    "version": "0.174.0",
     "assets": {
       "macos-aarch64": {
         "file": "codex-aarch64-apple-darwin.tar.gz",
-        "sha256": "670af2b049d9c95afb74d7da385f30c5033d13a07175001dd8958c51944984d0"
+        "sha256": "129aec211a2fcaffc7292fca4b7d9a413daa87b1cb562b83b31ed3058bb222d0"
       },
       "macos-x86_64": {
         "file": "codex-x86_64-apple-darwin.tar.gz",
-        "sha256": "8d938ddb93c4424b1d45f1606984ed514c5aa70e463302a6a2227fba7af02db7"
+        "sha256": "aa52912c59d71e6bfd61ec8af2b5da193a36a333fb54bb81cc2a51da45d5957c"
       },
       "windows-aarch64": {
         "file": "codex-aarch64-pc-windows-msvc.exe.tar.gz",
-        "sha256": "c122926788e8cf2215d93a70b93bb36a486a9a94b389fba1756c023d0751439a"
+        "sha256": "21698b13d7d478f9e37eee875c8e1a2089077909d5362f01407f1b69333318dc"
       },
       "windows-x86_64": {
         "file": "codex-x86_64-pc-windows-msvc.exe.tar.gz",
-        "sha256": "12cf8aa4f5e4ef3e6602f6c0e98838f8092f63357f01bd3c7379b216df27cc78"
+        "sha256": "be31880752bd4c4936beb41cd803794f664a608e4f6e0a20a696e5c75dbb7ebc"
       },
       "linux-aarch64": {
         "file": "codex-aarch64-unknown-linux-musl.tar.gz",
-        "sha256": "f54dc5852042445bf41da3aa31156f3cb02f52c5a1a04074de73dc5598f7e1f7"
+        "sha256": "0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f"
       },
       "linux-x86_64": {
         "file": "codex-x86_64-unknown-linux-musl.tar.gz",
-        "sha256": "9226581be592d18f7e7f740a352fdb63aa61e45e39f7eb9b09d3888c84bba33f"
+        "sha256": "f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1"
       }
     }
   },

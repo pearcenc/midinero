@@ -44,19 +44,12 @@ async def test_every_codex_cli_call_hides_its_window(
         cli=sys.executable, environ={"MIDINERO_APP_DIR": str(tmp_path)}
     )
     attempts = [
+        supervisor.start(),
         supervisor._run("login", "status"),
-        supervisor._check_version(),
         codex_refresh._run_cli([sys.executable], {}),
     ]
     for attempt in attempts:
         assert (await _spawn_kwargs(attempt))["no_window"] == "sentinel"
-
-    # The device-code sign-in: its version check passes, then the login spawns.
-    async def version_ok() -> None:
-        return None
-
-    monkeypatch.setattr(supervisor, "_check_version", version_ok)
-    assert (await _spawn_kwargs(supervisor.start()))["no_window"] == "sentinel"
 
 
 def test_the_decoder_hides_its_window(

@@ -34,7 +34,7 @@ from app.codex_profile import ResolvedProvider
 CACHE_SECONDS: Final = 300.0
 FETCH_TIMEOUT_SECONDS: Final = 10.0
 #: Sent when Codex's own cache does not say which client version it is.
-DEFAULT_CLIENT_VERSION: Final = "0.160.1"
+DEFAULT_CLIENT_VERSION: Final = "0.174.0"
 #: Display order for reasoning efforts; anything unknown sorts last.
 EFFORT_ORDER: Final = (
     "none",
