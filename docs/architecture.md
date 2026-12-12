@@ -2286,8 +2286,8 @@ native payload and Electron bundle with Developer ID Application and Hardened
 Runtime. The [release workflow](../.github/workflows/macos-release.yml) wraps
 the signed app in a signed macOS arm64 DMG with an Applications shortcut. It
 tests a copy of the signed app, notarizes the disk image, staples Apple's
-ticket, and checks Gatekeeper acceptance before attaching it to a draft
-GitHub Release on version tag pushes. Signing credentials come from the
+ticket, and checks Gatekeeper acceptance before uploading the DMG for release
+staging. Signing credentials come from the
 `macos-release` Actions environment.
 
 ### Windows installer assembly
@@ -2306,7 +2306,15 @@ The per-user installer keeps program versions under
 application data directory. Upgrades repoint the Start Menu shortcut; old program
 versions remain until uninstall. The uninstall log owns program files only; no
 rule removes the database, settings or other data. Test installers have a
-separate AppId and are the only artifacts accepted by the automated installer
-check, which runs an install-upgrade-uninstall lifecycle with an isolated
+separate AppId and are the only artifacts accepted by the upgrade check, which
+runs an install-upgrade-uninstall lifecycle with an isolated
 disposable database and the application PATH stripped of developer tools.
-Unsigned output is limited to local verification; public distribution requires an Authenticode signing/timestamp/verification pipeline.
+
+The [Windows release workflow](../.github/workflows/windows-release.yml) builds
+and checks a versioned Windows x64 bundle and compiles its unsigned installer
+with the normal per-user identity. The hosted runner installs that artifact,
+exercises a copy of the installed app against disposable data, and verifies
+uninstall removes the executable. The [release workflow](../.github/workflows/release.yml)
+builds both desktop assets and the checked Linux amd64 container from one
+version tag. It uploads all assets to one draft GitHub Release after the three
+builds pass. A maintainer publishes the draft.

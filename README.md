@@ -4,6 +4,8 @@ A single-user personal-finance application, run as a desktop app or served
 over HTTP. Its self-contained MS Money importer lives in
 `backend/app/mnymoney/`.
 
+![midinero desktop app showing the cash flow forecast and AI chat](docs/assets/midinero-cash-flow-forecast-and-ai-chat.png)
+
 ## Repository layout
 
 ```
@@ -351,6 +353,29 @@ token setting — are in `settings.json` beside it, not in the database (#0425).
 data. `MIDINERO_APP_DIR` overrides the location, and a checkout keeps its
 database beside itself.
 
+### GitHub Releases
+
+1. Push a fresh `vMAJOR.MINOR` or `vMAJOR.MINOR.PATCH` tag from `main`.
+
+   ```sh
+   git fetch origin main
+   git tag v0.1 FETCH_HEAD
+   git push origin refs/tags/v0.1
+   ```
+
+2. Wait for [Prepare release](.github/workflows/release.yml) to finish. The
+   workflow stages the macOS DMG, Windows installer and checksum, and Linux
+   amd64 container archive, checksum, and pull instructions on one draft
+   GitHub Release. The versioned GHCR image is pushed before staging.
+3. Open the draft from the workflow summary, review the assets and release
+   notes, and publish it when ready. New drafts include an unsigned installer
+   note for Windows users.
+
+To retry a release, rerun **Prepare release** or run it manually on the same
+unpublished version tag. The draft is staged after all three builds pass.
+A tag such as `v0.1` gives the desktop apps version `0.1.0`. GitHub Releases and
+GHCR use the exact tag `v0.1`.
+
 ### macOS GitHub Releases
 
 The [signed macOS workflow](.github/workflows/macos-release.yml) builds an
@@ -373,11 +398,22 @@ the export. To copy the encoded file directly to the clipboard on macOS, run
 `base64 -i /path/to/developer-id.p12 | tr -d '\n' | pbcopy` and paste into the
 secret field. Keep the `.p12` outside the repository.
 
-Pushing a `vMAJOR.MINOR.PATCH` tag signs the app and DMG, runs the copied-app
-suite, notarizes the DMG, staples the ticket, and checks Gatekeeper acceptance.
-The workflow attaches `midinero-MAJOR.MINOR.PATCH-macos-arm64.dmg` to a draft
-GitHub Release. Publish the draft when ready. Running the workflow manually on
-an existing version tag produces a workflow artifact for testing the download.
+The workflow signs the app and DMG, runs the copied-app suite, notarizes the DMG,
+staples the ticket, and checks Gatekeeper acceptance. It produces
+`midinero-MAJOR.MINOR.PATCH-macos-arm64.dmg`. Run the macOS workflow manually on
+an existing version tag to download its artifact from Actions.
+
+### Windows GitHub Releases
+
+The [Windows release workflow](.github/workflows/windows-release.yml) creates the
+per-user Inno Setup installer, `midinero-MAJOR.MINOR.PATCH-windows-x64-setup.exe`,
+and its `.sha256` file on `windows-2025`. It runs the installer, launches a copy
+of the installed app with disposable data, and verifies uninstall. Run the
+Windows workflow manually on a version tag to download the installer from Actions.
+
+Windows users download and run the `setup.exe` from the release. The SHA-256
+file is for download verification. The installer is unsigned, so Windows
+SmartScreen may warn or block the download or launch.
 
 ### Platform-specific desktop checks
 
@@ -443,12 +479,6 @@ The runner enables noninteractive Corepack bootstrap for a fresh harness profile
 CI repeats the native bundle check and isolated install → upgrade → uninstall
 lifecycle on GitHub-hosted Windows x64 for pull requests, `main`, and published releases.
 
-**Windows signing policy.** These unsigned builds are for local engineering
-verification. Public distribution requires Authenticode signing of the app and
-installer, a trusted timestamp and signature verification; that release pipeline
-is not implemented. No automatic updater or public installer publication is
-provided.
-
 ## The database
 
 **One SQLite file.** `MIDINERO_DATABASE_URL` names it; unset, it is
@@ -491,21 +521,18 @@ Each push to `main` publishes the checked image to
 `ghcr.io/<owner>/<repository>:main` and `:<commit-sha>`, after all CI gates pass.
 The workflow summary records the registry digest for pinning and rollback.
 
-To also attach release assets, create and **publish a GitHub Release** for the desired commit
-(for example, tag `v0.1.0`). Its tag must be a valid Docker tag. Publishing a
-release, including a prerelease, runs the full CI gates against that tag, then
-pushes the checked image to `ghcr.io/<owner>/<repository>:<release-tag>` and
-`<commit-sha>` tags on the same package. Pull requests build and check the image
-but do not publish it. Releases do not move `main`. No `latest` tag is created.
+A [version tag](#github-releases) runs the full CI gates for the release commit,
+then pushes the checked image to `ghcr.io/<owner>/<repository>:<release-tag>`
+and `:<commit-sha>`. The version tag is available in GHCR before the draft is
+published. Pull requests build and check the image. The moving `main` tag
+advances from `main` branch builds.
 
-The workflow attaches `container-linux-amd64.tar.gz`, its `.sha256` sidecar,
-and `container-image.txt` to that release. The text file records the commit and
-registry digest, with pull and offline-load commands. Prefer the digest when
-running a release. A failed release run leaves the release without a complete
-asset set; fix the failure and rerun the workflow. Reruns replace these assets.
-The workflow uses `GITHUB_TOKEN` with package/content write permissions; no
-additional publishing secret is needed. GHCR visibility/access is managed in
-the package settings; private packages require authentication to pull.
+The draft gets `container-linux-amd64.tar.gz`, its `.sha256` sidecar, and
+`container-image.txt`. The text file records the commit and registry digest,
+with pull and offline-load commands. Prefer the digest when running a release.
+The workflow uses `GITHUB_TOKEN` for the registry push and release upload.
+GHCR visibility is managed in the package settings. Private packages require
+authentication to pull.
 
 The image is checked for secret-bearing files/environment before publication,
 then boots against a disposable SQLite file to verify migrations, API health

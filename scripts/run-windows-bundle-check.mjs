@@ -1,4 +1,4 @@
-/** Copy a Windows bundle away from its build directory and drive the copy. */
+/** Copy a Windows bundle to a temporary directory and drive the copy. */
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +11,9 @@ if (process.platform !== "win32") {
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const desktop = join(root, "desktop");
-const bundle = join(desktop, "dist", "midinero-win32-x64");
+const bundle =
+  process.env.MIDINERO_WINDOWS_BUNDLE_DIR ??
+  join(desktop, "dist", "midinero-win32-x64");
 const executable = join(bundle, "midinero.exe");
 const python = join(root, "backend", ".venv", "Scripts", "python.exe");
 

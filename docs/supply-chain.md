@@ -239,7 +239,7 @@ worse than no comment: it reads as deliberate, so nobody re-checks it.
 ## The container image as an artifact
 
 The image is built locally with `make image` and published to GHCR after all
-CI gates pass on `main` or a published GitHub Release. Publication does not
+CI gates pass on `main` or a version tag. Publication does not
 deploy a server.
 
 **What pins it.** The dependency trees are resolved from committed lockfiles:
@@ -402,9 +402,9 @@ the compiler setup's documented `/PORTABLE=1` mode in a temporary directory,
 without registering or replacing a developer's compiler installation. No new
 npm dependency or ambient `ISCC.exe` is trusted. Updating the compiler requires
 reviewing the official release, recording its digest/date, and respecting the
-cooldown. The produced installer is unsigned engineering output; public release
-requires app/installer Authenticode signing, timestamping and signature checks
-(#0352).
+cooldown (#0352). The [release workflow](../.github/workflows/release.yml) stages
+the unsigned installer and its SHA-256 sidecar on a draft GitHub Release.
+The sidecar lets users verify the downloaded bytes against the release asset.
 
 ## Container release publishing
 
@@ -417,13 +417,13 @@ against its SHA-256 digest before extraction and installs the pinned pnpm
 version through Corepack. Dependency locks, base-image digests and cooldown
 rules remain build inputs.
 
-A push to `main` or publishing a GitHub Release triggers gated Linux amd64
-publication to the repository's GHCR package. The job inspects the final image for secret-bearing
+A push to `main` or a version tag triggers gated Linux amd64 publication to the
+repository's GHCR package. The job inspects the final image for secret-bearing
 files and environment variables, verifies the production imports and bundled
 CLI, then boots the entrypoint with a disposable SQLite file and checks API
 health and SPA delivery. It pushes the exact tested image without rebuilding.
-The release receives a compressed Docker archive, SHA-256 sidecar and registry
-digest instructions. Only the publication job grants `contents: write` and `packages: write`.
-It uses the short-lived `GITHUB_TOKEN` and loads the checked image from the
-same workflow run.
+The draft receives a compressed Docker archive, SHA-256 sidecar and registry
+digest instructions. The image publication job grants `packages: write`, and
+the draft staging job grants `contents: write`. Each uses the short-lived
+`GITHUB_TOKEN` and receives the artifacts from its own workflow run.
 Neither publication nor a successful build deploys the application.
