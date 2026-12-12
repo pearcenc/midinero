@@ -4,6 +4,8 @@ A single-user personal-finance application, run as a desktop app or served
 over HTTP. Its self-contained MS Money importer lives in
 `backend/app/mnymoney/`.
 
+![midinero desktop app showing the cash flow forecast and AI chat](docs/assets/midinero-cash-flow-forecast-and-ai-chat.png)
+
 ## Repository layout
 
 ```
