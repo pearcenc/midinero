@@ -194,6 +194,12 @@ uses the GitHub-hosted `macos-26` (ARM64) and `windows-2025` (x64) images.
 The native jobs install locked dependencies and build host-specific
 payloads and bundles.
 
+The [signed macOS workflow](../.github/workflows/macos-release.yml) runs the
+copied Electron bundle suite on the signed app, then verifies the notarized
+DMG with `stapler`, `codesign`, and Gatekeeper. Version tag pushes attach the
+verified image to a draft release. Manual runs on version tags retain it as
+a workflow artifact. See [macOS GitHub Releases](../README.md#macos-github-releases).
+
 The container job follows the supply-chain, application, browser, static desktop,
 macOS Electron and Windows Electron/installer gates. It builds Linux amd64,
 runs `bash scripts/check-image-secrets.sh <image>` and

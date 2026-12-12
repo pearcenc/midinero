@@ -10,17 +10,18 @@
  * `src/backend.js` resolves for a packaged launch. Copying `payload/` whole
  * would nest everything one level deeper and break that silently.
  *
- * This bundle is **unsigned**, and is built for this host's
- * architecture: the payload carries native extensions and a JRE. Neither is an
- * oversight; see `README.md` § The desktop app.
+ * Bundles are built for the host architecture. The macOS release workflow
+ * passes a temporary keychain to enable distribution signing.
  */
 
+import { execFileSync } from 'node:child_process'
 import {
   copyFileSync,
   existsSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -33,7 +34,13 @@ import { packager } from '@electron/packager'
 const HERE = import.meta.dirname
 const PAYLOAD = join(HERE, 'payload')
 const OUT = join(HERE, 'dist')
-const { values } = parseArgs({ options: { 'app-version': { type: 'string' } } })
+const { values } = parseArgs({
+  options: { 'app-version': { type: 'string' }, 'sign-keychain': { type: 'string' } },
+})
+const signKeychain = values['sign-keychain']
+if (signKeychain && process.platform !== 'darwin') {
+  throw new Error('--sign-keychain requires macOS')
+}
 const version =
   values['app-version'] ??
   JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version
@@ -65,9 +72,20 @@ const [app] = await packager({
   prune: true,
   extraResource,
   appBundleId: 'org.midinero.desktop',
-  // Said out loud rather than left to a default: signing is deferred until the
-  // fork works, and then required (#0310).
-  osxSign: false,
+  afterCopyExtraResources: [preparePayload],
+  osxSign: signKeychain
+    ? {
+        keychain: signKeychain,
+        preAutoEntitlements: false,
+        preEmbedProvisioningProfile: false,
+        // The signer also discovers binary data, including JARs and fonts.
+        ignore: (path) =>
+          !statSync(path).isDirectory() &&
+          !execFileSync('/usr/bin/file', ['-b', path], { encoding: 'utf8' }).startsWith(
+            'Mach-O',
+          ),
+      }
+    : false,
 })
 
 /**
@@ -106,19 +124,25 @@ function requireSelfContained(root) {
   }
 }
 
-const resources =
-  process.platform === 'darwin'
-    ? join(app, 'midinero.app', 'Contents', 'Resources')
-    : join(app, 'resources')
-relinkPayload(resources)
+/** @param {import('@electron/packager').HookFunctionArgs} options */
+function preparePayload({ buildPath, platform }) {
+  const resources =
+    platform === 'darwin'
+      ? join(buildPath, 'midinero.app', 'Contents', 'Resources')
+      : join(buildPath, 'resources')
+  relinkPayload(resources)
 
-// The macOS app can be distributed without Packager's enclosing directory.
-if (process.platform === 'darwin') {
-  for (const name of ['LICENSE', 'LICENSES.chromium.html']) {
-    copyFileSync(join(app, name), join(resources, 'licenses', `electron-${name}`))
+  // Make the macOS app self-contained before Packager seals it.
+  if (platform === 'darwin') {
+    for (const name of ['LICENSE', 'LICENSES.chromium.html']) {
+      copyFileSync(
+        join(buildPath, name),
+        join(resources, 'licenses', `electron-${name}`),
+      )
+    }
   }
+  requireSelfContained(buildPath)
 }
-requireSelfContained(app)
 
 writeFileSync(
   join(app, 'bundle.json'),

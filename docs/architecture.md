@@ -2278,6 +2278,18 @@ copied-package Electron tests cover the viewer, print relay, download,
 navigation blocking and reopening (#0371). The mask is in-memory, so a reopened
 window starts unmasked (#0424).
 
+### macOS disk image assembly
+
+`desktop/bundle.js` repairs payload symlinks and copies license files before
+Electron Packager seals the app. With a release keychain, Packager signs the
+native payload and Electron bundle with Developer ID Application and Hardened
+Runtime. The [release workflow](../.github/workflows/macos-release.yml) wraps
+the signed app in a signed macOS arm64 DMG with an Applications shortcut. It
+tests a copy of the signed app, notarizes the disk image, staples Apple's
+ticket, and checks Gatekeeper acceptance before attaching it to a draft
+GitHub Release on version tag pushes. Signing credentials come from the
+`macos-release` Actions environment.
+
 ### Windows installer assembly
 
 `desktop/bundle.js` emits `bundle.json` alongside the relocatable directory,
