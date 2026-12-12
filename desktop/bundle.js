@@ -76,6 +76,7 @@ const [app] = await packager({
   osxSign: signKeychain
     ? {
         keychain: signKeychain,
+        continueOnError: false,
         preAutoEntitlements: false,
         preEmbedProvisioningProfile: false,
         // The signer also discovers binary data, including JARs and fonts.
