@@ -1,8 +1,7 @@
 name: Signed macOS release
 
 on:
-  push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -136,13 +135,3 @@ jobs:
           path: desktop/dist/midinero-${{ steps.version.outputs.version }}-macos-arm64.dmg
           if-no-files-found: error
           compression-level: 0
-
-  draft-release:
-    name: Stage macOS DMG
-    if: github.event_name == 'push'
-    needs: build
-    permissions:
-      contents: write
-    uses: ./.github/workflows/stage-desktop-release.yml
-    with:
-      artifact: macos-arm64-dmg

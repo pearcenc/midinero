@@ -74,7 +74,9 @@ def build(bundle: Path, output: Path, *, test_install: bool = False) -> Path:
     if (datetime.now(UTC).date() - date.fromisoformat(pin["published_at"])).days < 7:
         raise ValueError("Installer compiler is inside the seven-day cooldown")
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="midinero-installer-compiler-") as directory:
+    with tempfile.TemporaryDirectory(
+        prefix="midinero-installer-compiler-"
+    ) as directory:
         work = Path(directory)
         setup = work / "compiler-setup.exe"
         checked_download(pin["url"], pin["sha256"], setup)
@@ -106,7 +108,9 @@ def build(bundle: Path, output: Path, *, test_install: bool = False) -> Path:
     artifact = output / f"midinero-{version}-windows-x64-setup.exe"
     with artifact.open("rb") as built:
         digest = hashlib.file_digest(built, "sha256").hexdigest()
-    artifact.with_suffix(".exe.sha256").write_text(f"{digest}  {artifact.name}\n")
+    artifact.with_suffix(".exe.sha256").write_text(
+        f"{digest}  {artifact.name}\n", encoding="ascii", newline="\n"
+    )
     artifact.with_suffix(".exe.json").write_text(
         json.dumps(
             {

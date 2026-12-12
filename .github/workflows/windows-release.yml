@@ -1,14 +1,8 @@
 name: Windows release
 
 on:
-  push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_call:
   workflow_dispatch:
-    inputs:
-      attach_to_draft:
-        description: Attach the unsigned installer and checksum to the draft release
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -71,16 +65,41 @@ jobs:
           & $python scripts/build_payload.py
           & $python scripts/check_payload.py
 
-      - name: Build and check the release bundle
+      - name: Build the release bundle and unsigned installer
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           pnpm.cmd --dir desktop exec node bundle.js --app-version $env:VERSION
-          node.exe scripts/run-windows-bundle-check.mjs
+          backend\.venv\Scripts\python.exe scripts\build_windows_installer.py
 
-      - name: Build the unsigned per-user installer
-        run: backend\.venv\Scripts\python.exe scripts\build_windows_installer.py
+      - name: Install, launch and uninstall the release build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $installer = (Resolve-Path "desktop\dist\installers\midinero-$env:VERSION-windows-x64-setup.exe").Path
+          $installDir = [System.IO.Directory]::CreateTempSubdirectory('midinero-release-').FullName
+          $installedBundle = Join-Path $installDir "app-$env:VERSION"
+          $uninstaller = Join-Path $installDir 'uninstall\unins000.exe'
+          $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          try {
+            $setup = Start-Process -FilePath $installer -ArgumentList ($silent + "/DIR=`"$installDir`"") -Wait -PassThru
+            if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)." }
+            if (!(Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
+              throw 'The release installer did not create an uninstaller.'
+            }
+            $env:MIDINERO_WINDOWS_BUNDLE_DIR = $installedBundle
+            node.exe scripts/run-windows-bundle-check.mjs
+          } finally {
+            if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
+              $remove = Start-Process -FilePath $uninstaller -ArgumentList $silent -Wait -PassThru
+              if ($remove.ExitCode -ne 0) { throw "Uninstaller exited with $($remove.ExitCode)." }
+              if (Test-Path -LiteralPath (Join-Path $installedBundle 'midinero.exe')) {
+                throw 'The installed app is still present.'
+              }
+            }
+          }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -90,13 +109,3 @@ jobs:
             desktop/dist/installers/midinero-${{ steps.version.outputs.version }}-windows-x64-setup.exe.sha256
           if-no-files-found: error
           compression-level: 0
-
-  draft-release:
-    name: Stage Windows installer
-    if: github.event_name == 'push' || inputs.attach_to_draft
-    needs: build
-    permissions:
-      contents: write
-    uses: ./.github/workflows/stage-desktop-release.yml
-    with:
-      artifact: windows-x64-installer-unsigned

@@ -37,7 +37,7 @@ dev-status:
 
 ## Build the web-server image locally from the committed lockfiles. Tag with
 ## `make image IMAGE=midinero:something`. CI also builds and checks it;
-## main pushes publish to GHCR; GitHub Releases also attach an image archive.
+## main pushes publish to GHCR; version tags also stage a release image archive.
 image:
 	docker build -t $${IMAGE:-midinero:dev} .
 
