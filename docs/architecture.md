@@ -2309,4 +2309,10 @@ rule removes the database, settings or other data. Test installers have a
 separate AppId and are the only artifacts accepted by the automated installer
 check, which runs an install-upgrade-uninstall lifecycle with an isolated
 disposable database and the application PATH stripped of developer tools.
-Unsigned output is limited to local verification; public distribution requires an Authenticode signing/timestamp/verification pipeline.
+
+The [Windows release workflow](../.github/workflows/windows-release.yml) builds
+and checks a versioned Windows x64 bundle and compiles its unsigned installer
+with the normal per-user identity. The Windows installer, its checksum, and the
+macOS DMG are staged on the same draft GitHub Release. The
+[staging workflow](../.github/workflows/stage-desktop-release.yml) serializes
+asset uploads per tag and a maintainer publishes the draft.

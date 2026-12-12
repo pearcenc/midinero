@@ -379,6 +379,22 @@ The workflow attaches `midinero-MAJOR.MINOR.PATCH-macos-arm64.dmg` to a draft
 GitHub Release. Publish the draft when ready. Running the workflow manually on
 an existing version tag produces a workflow artifact for testing the download.
 
+### Windows GitHub Releases
+
+The [Windows release workflow](.github/workflows/windows-release.yml) builds and
+checks the Windows x64 bundle on `windows-2025`, then creates the per-user Inno
+Setup installer. Pushing a `vMAJOR.MINOR.PATCH` tag stages
+`midinero-MAJOR.MINOR.PATCH-windows-x64-setup.exe` and its `.sha256` file on the
+same draft GitHub Release as the macOS DMG. Wait for both builds to finish before
+publishing the draft. Run the workflow manually on a version tag to download
+the installer from Actions, or select **Attach the unsigned installer and
+checksum to the draft release** to stage it again.
+
+Windows users download and run the `setup.exe` from the release. The SHA-256
+file is for download verification. The installer is unsigned, so Windows
+SmartScreen may warn or block the download or launch. Note the unsigned status
+in the release notes when distributing the Windows installer.
+
 ### Platform-specific desktop checks
 
 **macOS arm64.** Install a JDK 21 with `jlink`, then run
@@ -442,12 +458,6 @@ data file byte-for-byte. Failed checks retain their evidence directory.
 The runner enables noninteractive Corepack bootstrap for a fresh harness profile.
 CI repeats the native bundle check and isolated install → upgrade → uninstall
 lifecycle on GitHub-hosted Windows x64 for pull requests, `main`, and published releases.
-
-**Windows signing policy.** These unsigned builds are for local engineering
-verification. Public distribution requires Authenticode signing of the app and
-installer, a trusted timestamp and signature verification; that release pipeline
-is not implemented. No automatic updater or public installer publication is
-provided.
 
 ## The database
 

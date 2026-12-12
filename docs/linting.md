@@ -200,6 +200,12 @@ DMG with `stapler`, `codesign`, and Gatekeeper. Version tag pushes attach the
 verified image to a draft release. Manual runs on version tags retain it as
 a workflow artifact. See [macOS GitHub Releases](../README.md#macos-github-releases).
 
+The [Windows release workflow](../.github/workflows/windows-release.yml) checks
+the native payload and launches the copied bundle before building the installer.
+It retains the installer and checksum as a workflow artifact and stages them on
+the draft release on version tag pushes. Installer lifecycle coverage runs in
+the native desktop workflow. See [Windows GitHub Releases](../README.md#windows-github-releases).
+
 The container job follows the supply-chain, application, browser, static desktop,
 macOS Electron and Windows Electron/installer gates. It builds Linux amd64,
 runs `bash scripts/check-image-secrets.sh <image>` and

@@ -402,9 +402,9 @@ the compiler setup's documented `/PORTABLE=1` mode in a temporary directory,
 without registering or replacing a developer's compiler installation. No new
 npm dependency or ambient `ISCC.exe` is trusted. Updating the compiler requires
 reviewing the official release, recording its digest/date, and respecting the
-cooldown. The produced installer is unsigned engineering output; public release
-requires app/installer Authenticode signing, timestamping and signature checks
-(#0352).
+cooldown (#0352). The [Windows release workflow](../.github/workflows/windows-release.yml)
+stages the unsigned installer and its SHA-256 sidecar on a draft GitHub Release.
+The sidecar lets users verify the downloaded bytes against the release asset.
 
 ## Container release publishing
 
