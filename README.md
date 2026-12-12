@@ -351,6 +351,34 @@ token setting — are in `settings.json` beside it, not in the database (#0425).
 data. `MIDINERO_APP_DIR` overrides the location, and a checkout keeps its
 database beside itself.
 
+### macOS GitHub Releases
+
+The [signed macOS workflow](.github/workflows/macos-release.yml) builds an
+Apple Silicon DMG containing `midinero.app` and an Applications shortcut.
+Configure a GitHub Actions environment named `macos-release` and restrict its
+deployment refs to version tags (`v*`). Add these environment secrets:
+
+| Secret | Value |
+|---|---|
+| `MACOS_CERTIFICATE_P12_BASE64` | Base64 of the password-protected Developer ID Application `.p12` containing its private key |
+| `MACOS_CERTIFICATE_PASSWORD` | The password chosen when exporting the `.p12` |
+| `APPLE_ID` | Apple Account email used for notarization |
+| `APPLE_TEAM_ID` | Team ID from Apple Developer membership details |
+| `APPLE_APP_SPECIFIC_PASSWORD` | The Apple Account app-specific password used by `notarytool` |
+
+In Keychain Access, open **login → My Certificates**, select the **Developer ID
+Application** entry with its private key, then choose **File → Export Items**
+and save as **Personal Information Exchange (`.p12`)**. Choose a password for
+the export. To copy the encoded file directly to the clipboard on macOS, run
+`base64 -i /path/to/developer-id.p12 | tr -d '\n' | pbcopy` and paste into the
+secret field. Keep the `.p12` outside the repository.
+
+Pushing a `vMAJOR.MINOR.PATCH` tag signs the app and DMG, runs the copied-app
+suite, notarizes the DMG, staples the ticket, and checks Gatekeeper acceptance.
+The workflow attaches `midinero-MAJOR.MINOR.PATCH-macos-arm64.dmg` to a draft
+GitHub Release. Publish the draft when ready. Running the workflow manually on
+an existing version tag produces a workflow artifact for testing the download.
+
 ### Platform-specific desktop checks
 
 **macOS arm64.** Install a JDK 21 with `jlink`, then run
