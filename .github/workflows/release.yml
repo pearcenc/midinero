@@ -2,7 +2,7 @@ name: Prepare release
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
 
 permissions:
@@ -17,15 +17,19 @@ jobs:
     name: Validate version tag and release state
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
     steps:
-      - shell: bash
+      - id: tag
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo 'Select a tag in the form v1.2.3.' >&2
+          if [[ ! "$GITHUB_REF" =~ ^refs/tags/v([0-9]+\.[0-9]+)(\.[0-9]+)?$ ]]; then
+            echo 'Select a tag in the form v1.2 or v1.2.3.' >&2
             exit 1
           fi
+          echo "version=${BASH_REMATCH[1]}${BASH_REMATCH[2]:-.0}" >> "$GITHUB_OUTPUT"
           published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | select(.draft == false) | .tag_name')
           if grep -Fxq "$GITHUB_REF_NAME" <<< "$published"; then
@@ -53,7 +57,7 @@ jobs:
 
   draft-release:
     name: Stage all assets on the draft release
-    needs: [macos, windows, container]
+    needs: [version, macos, windows, container]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -78,11 +82,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
           cd release-assets
-          dmg="midinero-$version-macos-arm64.dmg"
-          installer="midinero-$version-windows-x64-setup.exe"
+          dmg="midinero-$VERSION-macos-arm64.dmg"
+          installer="midinero-$VERSION-windows-x64-setup.exe"
           container=container-linux-amd64.tar.gz
           assets=("$dmg" "$installer" "$installer.sha256" "$container" "$container.sha256" container-image.txt)
           for asset in "${assets[@]}"; do

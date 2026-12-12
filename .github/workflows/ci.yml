@@ -199,8 +199,8 @@ jobs:
           RELEASE: ${{ inputs.release || false }}
         run: |
           echo "IMAGE=midinero-ci:$GITHUB_SHA" >> "$GITHUB_ENV"
-          if [[ "$RELEASE" == true && ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo 'Select a tag in the form v1.2.3.' >&2
+          if [[ "$RELEASE" == true && ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo 'Select a tag in the form v1.2 or v1.2.3.' >&2
             exit 1
           fi
 

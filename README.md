@@ -355,12 +355,12 @@ database beside itself.
 
 ### GitHub Releases
 
-1. Push a fresh `vMAJOR.MINOR.PATCH` tag from the commit to release on `main`.
+1. Push a fresh `vMAJOR.MINOR` or `vMAJOR.MINOR.PATCH` tag from `main`.
 
    ```sh
    git fetch origin main
-   git tag v1.2.3 FETCH_HEAD
-   git push origin refs/tags/v1.2.3
+   git tag v0.1 FETCH_HEAD
+   git push origin refs/tags/v0.1
    ```
 
 2. Wait for [Prepare release](.github/workflows/release.yml) to finish. The
@@ -373,6 +373,8 @@ database beside itself.
 
 To retry a release, rerun **Prepare release** or run it manually on the same
 unpublished version tag. The draft is staged after all three builds pass.
+A tag such as `v0.1` gives the desktop apps version `0.1.0`. GitHub Releases and
+GHCR use the exact tag `v0.1`.
 
 ### macOS GitHub Releases
 
