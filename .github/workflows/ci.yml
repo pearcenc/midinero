@@ -178,15 +178,6 @@ jobs:
 
   container:
     name: Container (build / runtime checks)
-    needs:
-      [
-        supply-chain,
-        backend,
-        frontend,
-        desktop-static,
-        native-desktop,
-        e2e,
-      ]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -226,11 +217,11 @@ jobs:
           path: container-linux-amd64.tar.gz
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          retention-days: 30
 
   publish-container:
     name: Publish checked container
-    needs: container
+    needs: [container, supply-chain, backend, frontend, desktop-static, native-desktop, e2e]
     if: inputs.release || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 20

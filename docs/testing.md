@@ -3,8 +3,8 @@
 This document is the authoritative testing standard for the `midinero`
 repository: what we test, how, and to what threshold. It is enforced by
 [`scripts/run_tests.py`](../scripts/run_tests.py), the vitest
-frontend harness, and local test runners. GitHub Actions is temporarily
-paused. Run the local gates before pushing.
+frontend harness, local test runners, and GitHub Actions. Run the local gates
+before pushing.
 
 The [native test command](../README.md#develop-and-test-on-macos-arm64-or-windows-x64)
 runs the same Deno, backend coverage, frontend unit, browser and checkout
@@ -12,12 +12,13 @@ Electron suites on macOS arm64 and Windows x64. The individual suite selectors
 forward arguments to the underlying test tools. The coverage gate still applies
 when using the `backend` selector with pytest filters.
 
-When enabled, both native CI jobs run the shared command and check the
-standalone payload and copied bundle. The Windows job also runs the isolated
-test-installer install → upgrade → uninstall lifecycle. Checkout runs report
-packaged-only tests as skipped. Linux x64 runs the backend, frontend, browser,
-container and desktop-source static checks. Platform jobs use disposable
-databases, settings and application directories.
+macOS CI runs the shared command and checks the standalone payload and copied
+bundle. Windows CI runs the same suites in parallel jobs. One runs sandbox and
+backend coverage, one runs frontend unit, browser and Electron checkout tests,
+and one checks the payload, copied bundle and isolated installer lifecycle.
+Checkout runs report packaged-only tests as skipped. Linux x64 runs the backend,
+frontend, browser, container and desktop-source static checks. Platform jobs
+use disposable databases, settings and application directories.
 
 The backend job allows 45 minutes and the coverage command records the 20
 slowest test durations, with thread stacks after 120 seconds in one test
@@ -474,8 +475,10 @@ paths and a disposable database. That test installs, creates synthetic state,
 upgrades to a newer application version, and uninstalls while checking that the
 database is retained byte-for-byte. It removes developer tools from the
 application's PATH. The harness disables Corepack's download prompt; the
-installed app itself uses only its bundled runtime. The Windows CI job runs this
-lifecycle; local unit checks do not substitute for it.
+installed app itself uses only its bundled runtime. The Windows packaging job
+runs this lifecycle. Its test-identity installers use `lzma2/fast` to shorten
+compilation. The Windows copied-bundle check also issues a repeated quit request
+and checks that shutdown clears the disposable database's SQLite sidecars.
 
 Workflow help (#0349) tests cover the preference migration/default, ReadOnly
 operational access, independent and concurrent dismissals, invalid topics,

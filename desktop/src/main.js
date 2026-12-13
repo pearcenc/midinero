@@ -142,7 +142,8 @@ let switching = false
 /** Settles when the running backup ends; a switch waits for it (#0455). */
 /** @type {Promise<void> | null} */
 let backingUp = null
-let gracefulShutdown = false
+/** @type {'idle' | 'waiting' | 'ready'} */
+let windowsQuit = 'idle'
 /** @type {import('./files.js').State} */
 let state = { recent: [], last: null, backupFolder: null }
 
@@ -610,11 +611,15 @@ function stopForQuit() {
 /** Let uvicorn finish its lifespan and SQLite checkpoint before Windows exits. */
 /** @param {Electron.Event} event */
 function stopWindowsBackend(event) {
-  if (process.platform !== 'win32' || gracefulShutdown || !current) return
+  if (process.platform !== 'win32' || windowsQuit === 'ready') return
+  if (windowsQuit === 'idle' && !current) return
   event.preventDefault()
-  gracefulShutdown = true
-  const instance = current
-  void stopBackend(instance).then(() => app.quit())
+  if (windowsQuit === 'waiting') return
+  windowsQuit = 'waiting'
+  void stopBackend(current).then(() => {
+    windowsQuit = 'ready'
+    app.quit()
+  })
 }
 
 /**
