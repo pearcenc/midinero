@@ -402,7 +402,8 @@ the compiler setup's documented `/PORTABLE=1` mode in a temporary directory,
 without registering or replacing a developer's compiler installation. No new
 npm dependency or ambient `ISCC.exe` is trusted. Updating the compiler requires
 reviewing the official release, recording its digest/date, and respecting the
-cooldown (#0352). The [release workflow](../.github/workflows/release.yml) stages
+cooldown (#0352). Test-identity installers use `lzma2/fast` and the public
+installer uses `lzma2`. The [release workflow](../.github/workflows/release.yml) stages
 the unsigned installer and its SHA-256 sidecar on a draft GitHub Release.
 The sidecar lets users verify the downloaded bytes against the release asset.
 
@@ -411,7 +412,10 @@ The sidecar lets users verify the downloaded bytes against the release asset.
 Linux jobs use GitHub-hosted Ubuntu. The
 [native desktop workflow](../.github/workflows/native-build.yml) uses
 GitHub-hosted macOS ARM64 and Windows x64 runners.
-Container builds wait for the supply-chain, application and both native gates.
+Container builds and runtime checks run in parallel with the supply-chain,
+application and native gates. The registry push waits for every gate and loads
+the checked image from the same workflow run. CI retains that image for 30 days
+so a failed gate can be retried independently.
 GitHub-owned actions use full commit SHAs. CI verifies the pinned uv archive
 against its SHA-256 digest before extraction and installs the pinned pnpm
 version through Corepack. Dependency locks, base-image digests and cooldown

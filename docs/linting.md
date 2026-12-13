@@ -158,7 +158,7 @@ The mapping below applies when the workflows are enabled.
 | ESLint (shell)                                      | `pnpm lint` in `desktop/`                           | desktop-static  |
 | Prettier (shell)                                    | `pnpm format:check` in `desktop/`                   | desktop-static  |
 | tsc (shell, `checkJs`)                              | `pnpm typecheck` in `desktop/`                      | desktop-static  |
-| Shared native gate | `uv run --directory backend --frozen python ../scripts/run_tests.py` | macos-desktop, windows-desktop |
+| Shared native gate | `uv run --directory backend --frozen python ../scripts/run_tests.py` and its suite selectors | macos-desktop, windows-backend, windows-checkout |
 | Native payload and copied bundle | platform-specific payload and bundle runners | macos-desktop, windows-desktop |
 | Windows installer lifecycle | `node scripts/run-windows-installer-check.mjs` | windows-desktop |
 | docs gate                                           | `python3 scripts/check-docs.py` (`make check-docs`) | backend         |
@@ -205,13 +205,15 @@ suite against the installed app and verifies uninstall. It retains the installer
 and checksum as a workflow artifact. Upgrade coverage runs in the native desktop
 workflow. See [Windows GitHub Releases](../README.md#windows-github-releases).
 
-The container job follows the supply-chain, application, browser, static desktop,
-macOS Electron and Windows Electron/installer gates. It builds Linux amd64,
+Windows CI assigns checkout suites and packaging to independent jobs so a
+failed packaging job can be rerun by itself. The container job runs in parallel
+with supply-chain, application, browser, static desktop and native CI. It builds Linux amd64,
 runs `bash scripts/check-image-secrets.sh <image>` and
 `bash scripts/check-container.sh <image>`, and checks a fresh disposable SQLite
 file inside a temporary container filesystem. The
 [release workflow](../.github/workflows/release.yml) runs these gates against the
-version tag. It stages the checked image archive, checksum and digest
+version tag. Container publication waits for the image checks and every CI
+gate. It stages the checked image archive, checksum and digest
 instructions alongside both desktop builds after the versioned image is pushed
 to GHCR. Pushes to `main` publish the checked image with commit-SHA and
 moving `main` tags and record its digest in the workflow summary. PR builds do
@@ -220,3 +222,9 @@ per-ref concurrency. Container PR checks use per-ref concurrency, while
 `main` and release
 publication share one non-cancelling group. See
 [the container instructions](../README.md#the-container-image).
+
+Compare Windows wall time from the first Windows job start to the last Windows
+job finish on the same runner image. The installer compiler reports the duration
+of each compile in the packaging log. Use GitHub's attempt timestamps to measure
+a failed-job rerun and the version workflow's initial start to successful draft
+staging for release wall time.

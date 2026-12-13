@@ -125,6 +125,12 @@ test('a first launch from the copy creates its data and serves', async () => {
       page.locator('.account-row', { hasText: 'Copied Checking' }),
     ).toHaveCount(1)
   } finally {
+    if (process.platform === 'win32') {
+      // A second quit request must wait for the same backend shutdown.
+      await app.evaluate(({ app }) => {
+        app.once('before-quit', () => setImmediate(() => app.quit()))
+      })
+    }
     await app.close()
   }
 
@@ -133,7 +139,10 @@ test('a first launch from the copy creates its data and serves', async () => {
   await expect.poll(() => listeningOn(port), { timeout: 20_000 }).toBe(false)
   for (const sidecar of ['-wal', '-shm']) {
     await expect
-      .poll(() => existsSync(`${DATABASE}${sidecar}`), { timeout: 20_000 })
+      .poll(() => existsSync(`${DATABASE}${sidecar}`), {
+        message: `SQLite should remove ${sidecar} on shutdown`,
+        timeout: 20_000,
+      })
       .toBe(false)
   }
 })

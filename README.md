@@ -511,11 +511,12 @@ The workflow definitions live under `.github/workflows/`. Use `make all` on
 macOS for the local gates, or the shared command above on either native host.
 Run `actionlint` from the checkout root to validate the workflow definitions.
 
-CI builds and checks the Linux amd64 container after the supply-chain,
-application, browser and native desktop gates pass. Linux runs on GitHub-hosted
+CI builds and checks the Linux amd64 container in parallel with the supply-chain,
+application, browser and native desktop gates. Linux runs on GitHub-hosted
 Ubuntu. The [native desktop workflow](.github/workflows/native-build.yml) uses
-GitHub-hosted macOS ARM64 and Windows x64 runners. Linux runs desktop source
-lint, format and type checks.
+GitHub-hosted macOS ARM64 and Windows x64 runners. Windows runs backend and
+sandbox tests, frontend and Electron checkout tests, and bundle and installer
+checks as independent jobs. Linux runs desktop source lint, format and type checks.
 
 Each push to `main` publishes the checked image to
 `ghcr.io/<owner>/<repository>:main` and `:<commit-sha>`, after all CI gates pass.

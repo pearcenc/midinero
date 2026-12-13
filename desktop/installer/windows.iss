@@ -29,7 +29,11 @@ ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 OutputDir={#OutputDir}
 OutputBaseFilename=midinero-{#AppVersion}-windows-x64-setup
+#ifdef TestInstall
+Compression=lzma2/fast
+#else
 Compression=lzma2
+#endif
 SolidCompression=yes
 WizardStyle=modern
 DisableProgramGroupPage=yes
