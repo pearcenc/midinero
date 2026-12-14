@@ -1,10 +1,43 @@
 # midinero
 
-A single-user personal-finance application, run as a desktop app or served
-over HTTP. Its self-contained MS Money importer lives in
+Midinero is a personal finance app you can run on your desktop or serve over
+HTTP. Its self-contained MS Money importer lives in
 `backend/app/mnymoney/`.
 
 ![midinero desktop app showing the cash flow forecast and AI chat](docs/assets/midinero-cash-flow-forecast-and-ai-chat.png)
+
+## Features
+
+- **Accounts and transactions** — Track balances and record withdrawals,
+  deposits, and transfers between accounts.
+- **AI chat** — Ask questions about your finances, investigate unfamiliar
+  charges, and generate reports. Use natural language to add or edit
+  transactions, manage scheduled bills and deposits, and label spending in
+  bulk. Review and approve proposed changes before they take effect.
+- **Bills and deposits** — Schedule one-time or recurring payments and income,
+  then match them to transactions in your ledger.
+- **Cash flow forecast** — See how upcoming bills, deposits, and credit card
+  payments affect your bank balance day by day.
+- **Budget** — Compare planned and actual spending and income by label, then
+  open any actual total to see the transactions behind it.
+- **Search and labels** — Find transactions across accounts and apply a label
+  to all matching transactions at once.
+- **Imports** — Preview and import QFX statements from your bank or credit
+  card issuer, or bring in your financial history from Microsoft Money.
+
+## Try it out
+
+I use midinero every day, but it’s still early-stage software and it has bugs.
+
+The desktop apps should be easy to download and run. Head to
+[GitHub Releases](https://github.com/pearcenc/midinero/releases) and choose
+the download for your computer.
+
+- **Mac (Apple silicon)** — Open the `.dmg` and drag midinero to Applications.
+- **Windows (x64)** — Download and run the installer ending in `-setup.exe`.
+
+Running the web version in a container takes more setup. See
+[The container image](#the-container-image) for instructions.
 
 ## Repository layout
 
