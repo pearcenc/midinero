@@ -147,6 +147,11 @@ only the first option is visible. Fold this bounded UI fix into shared form
 control work, including import review/onboarding if that first touches the
 selector; it does not preempt import integrity or security fixes.
 
+### Repeat statement imports — #0479
+
+[Verify OFX account matching and duplicate detection](issues/0479-story-med-new-ofx-repeat-imports.md)
+across repeated, overlapping, and mixed QFX and OFX statements.
+
 ### Deferred work — #0420, #0449
 
 - [Pyvisor upload transfer](issues/0420-story-low-new-pyvisor-upload-copy.md)
