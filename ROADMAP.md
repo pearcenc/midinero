@@ -22,39 +22,28 @@ promote cosmetic work merely because it fits the current product direction.
    history or overwrite opening balances. Schedules still need their labels,
    memos and finite ends so a finite loan is not forecast forever. These precede
    the other work under the silent-data-loss tier. Do not build onboarding on those behaviors.
-2. **Supply-chain deadline, #0434:** recheck both lockfiles and advisories,
-   resolve accepted fixes, and remove or reassess the time-boxed ignores before
-   **2026-11-30 ends**. The committed expiry makes the gate fail from
-   **2026-12-01**. This is bounded deadline maintenance, not an open-ended
-   dependency upgrade project. If integrity work reaches that deadline,
-   interrupt it only long enough to resolve or document the reassessment.
-3. **Security fixes:** #0445 → #0446 → #0444. The recorded findings are a
+2. **Security fixes:** #0445 → #0446 → #0444. The recorded findings are a
    Codex-profile transport bypass that can expose credentials/context, shared
    process-wide Money passwords, and unbounded import resources. Close them
    before the new wizard directs users into AI connection and Money parsing,
    and before enabling tailnet access. Their recorded exposure is conditional;
    none is known to have been exploited, so they do not displace confirmed
    silent financial-data errors.
-4. **Reliable, consistently identified desktop app:** fix #0427, then complete
-   the desktop checks in #0429 and the shared test gate in #0478. Join
-   the desktop, backend/browser, and sandbox tracks in #0477. Fold #0465 into this
-   desktop/package work before backup and onboarding adopt the display name.
-   #0427 is reproduced: Force Quit can leave the backend holding the database
-   and prevent reopening. It gets an explicit slot rather than waiting for an
-   incidental lifecycle edit. Native CI coverage comes before the new
-   platform-dependent backup and first-start flows.
-5. **Protected, guided first startup, #0466 and #0467:** finish the shared
+3. **Reliable, consistently identified desktop app:** fix #0427. Force Quit
+   can leave the backend holding the database and prevent reopening. Complete
+   #0465 before backup and onboarding adopt the display name.
+4. **Protected, guided first startup, #0466 and #0467:** finish the shared
    importer with #0463 and #0464, then build review screens #0469. Implement
    cloud-folder backups #0466 before wizard lifecycle/backup setup #0468;
    integrate import #0470 only after #0468 and #0469, then AI connection and
    Finish #0471. This closes the remaining #0453 stories and builds one
    reviewed importer for both Settings and onboarding. Backup setup precedes
    import in the UI; Restore stays a native picker in the backup folder.
-6. **Tailnet access, #0405:** #0406 and #0407 → #0408 → #0409. This follows
+5. **Tailnet access, #0405:** #0406 and #0407 → #0408 → #0409. This follows
    desktop reliability and first-start setup: protect and make the local
    workflow usable before adding a sidecar, remote identity and access policy.
 
-The two branches within step 5 are independent until import integration:
+The two branches within step 4 are independent until import integration:
 `#0463/#0464 → #0469` supplies reviewed import, while
 `#0466 → #0468` supplies backup setup and wizard lifecycle. #0470 joins them;
 #0471 follows. Feature parents attach stories rather than blocking their start.
@@ -66,20 +55,9 @@ The two branches within step 5 are independent until import integration:
 [Import integrity](issues/0453-feature-high-new-one-time-money-import.md) is the
 first priority: new accounts without changing existing ones #0461, and
 schedules with labels, memos and finite ends #0462. The remaining UI/backup stories #0463 and #0464
-land with the shared importer work in step 5. Do not close this feature until
+land with the shared importer work in step 4. Do not close this feature until
 those stories are complete too. A user who wants another Money import starts a
 new database or restores a pre-import backup.
-
-### Time-boxed OSV ignores — #0434
-
-[Reassess the ignores](issues/0434-story-med-in-progress-drop-glob-minimatch-osv-ignores.md)
-against the current tree and upstream advisory data. The November 10 assessment
-recorded a `glob` 13.0.7 backport accepted by the relevant parents, an OSV
-backport-reporting gap, and no accepted fixed `minimatch` version. Treat these
-as findings to recheck, not current upstream guarantees. Both committed ignores
-expire on November 30. Remove them when fixes resolve normally; otherwise
-repeat the reachability assessment and document any justified extension under
-[supply-chain policy](docs/supply-chain.md#advisory-ignores).
 
 ### Security review findings — #0444–#0446
 
@@ -90,17 +68,10 @@ then [import resource budgets](issues/0444-bug-med-new-import-resource-bounds.md
 These fixes feed directly into safe AI connection and Money import in the
 wizard. Preserve the importer's retry/preview contracts while bounding resources.
 
-### Desktop lifecycle, developer test parity and naming — #0427, #0429, #0478, #0465
+### Desktop lifecycle and naming — #0427, #0465
 
 [Stop the orphaned backend](issues/0427-bug-med-new-backend-outlives-killed-shell.md)
-and verify reopening after a killed shell. Then
-[complete macOS and Windows desktop test parity](issues/0429-feature-med-new-native-desktop-ci-parity.md).
-Port the payload check (#0430) independently of the shared
-packaged tests and Budget chart assertions (#0432 → #0433), which feed into
-the Windows Electron checkout suite (#0431). For the
-[shared test gate](issues/0478-feature-med-new-native-test-runners.md), port the
-backend and browser runners (#0474 → #0475) and the Deno harness (#0476).
-One local and CI command (#0477) joins those suites with the desktop checks.
+and verify reopening after a killed shell.
 [Centralize the display name](issues/0465-story-med-new-centralize-product-display-name.md)
 as midinero during desktop/package work, verifying the native app
 identity and leaving technical identifiers independent of branding.
@@ -138,14 +109,6 @@ through a bundled `tsnet` sidecar. Build and package the sidecar #0406 and trust
 identity only through its credential #0407 before settings/sign-in/lifecycle
 #0408 and the desktop role map #0409. Keep configuration app-wide, remote access
 opt-in, and the sidecar owned by the shell across database switches.
-
-### Ledger label selector clipping — #0472
-
-[Keep the label dropdown visible](issues/0472-bug-med-new-ledger-label-dropdown-clipped.md)
-when the ledger entry form is near the bottom of the window. The user reports
-only the first option is visible. Fold this bounded UI fix into shared form
-control work, including import review/onboarding if that first touches the
-selector; it does not preempt import integrity or security fixes.
 
 ### Repeat statement imports — #0479
 

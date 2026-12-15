@@ -12,6 +12,76 @@ import { expect, test } from './test'
 
 const API_BASE = process.env.MIDINERO_E2E_API_TARGET ?? 'http://127.0.0.1:8000'
 
+for (const height of [600, 850]) {
+  test(`ledger labels stay reachable at ${height}px window height`, async ({
+    page,
+    request,
+  }) => {
+    const response = await request.post(`${API_BASE}/api/accounts`, {
+      data: { name: 'Label test checking', kind: 'checking', opening_balance: '0' },
+    })
+    expect(response.ok()).toBeTruthy()
+    const { id } = await response.json()
+    for (let index = 1; index <= 18; index++) {
+      const label = await request.post(`${API_BASE}/api/labels`, {
+        data: { name: `Label ${String(index).padStart(2, '0')}` },
+      })
+      expect(label.ok()).toBeTruthy()
+    }
+
+    await page.setViewportSize({ width: 960, height })
+    await page.goto(`/accounts/${id}`)
+    const input = page.getByTestId('ledger-label').getByTestId('label-input')
+    await input.click()
+    const menu = page.getByTestId('label-options')
+    const options = menu.getByTestId('label-option')
+    await expect(options).toHaveCount(18)
+    const menuBox = (await menu.boundingBox())!
+    const inputBox = (await input.boundingBox())!
+    expect(menuBox.y).toBeGreaterThanOrEqual(0)
+    expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(inputBox.y)
+
+    await menu.hover()
+    await page.mouse.wheel(0, 1000)
+    await expect
+      .poll(() => menu.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(0)
+    await options.last().click()
+    await expect(input).toHaveValue('Label 18')
+    await expect(input).toBeFocused()
+    await expect(menu).toBeHidden()
+
+    await input.press('ArrowUp')
+    await input.press('ArrowUp')
+    await expect(options.nth(16)).toBeInViewport({ ratio: 1 })
+    await input.press('Enter')
+    await expect(input).toHaveValue('Label 17')
+    await expect(menu).toBeHidden()
+
+    await input.fill('Label 03')
+    await expect(options).toHaveCount(1)
+    await input.press('Escape')
+    await expect(menu).toBeHidden()
+    await expect(input).toHaveValue('Label 17')
+
+    await page.getByTestId('field-payee').fill('Label test payee')
+    await page.getByTestId('field-date').fill('2026-08-15')
+    await page.getByTestId('field-amount').fill('5.00')
+    await page.getByTestId('save').click()
+    const row = page.locator('.lv-row', { hasText: 'Label test payee' })
+    await expect(row).toHaveCount(1)
+    await row.click()
+    await expect(input).toHaveValue('Label 17')
+
+    await page.goto('/bills')
+    await page.getByTestId('new-bill').click()
+    const billLabel = page.getByTestId('recurring-form').getByTestId('label-input')
+    await billLabel.click()
+    await options.nth(1).click()
+    await expect(billLabel).toHaveValue('Label 02')
+  })
+}
+
 test.describe('ledger editor scroll guard', () => {
   test('Transfer tab keeps the Save button visible in the fixed-height editor', async ({
     page,

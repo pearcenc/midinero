@@ -38,7 +38,7 @@ describe('LabelSelect', () => {
     await wrapper.find('[data-test="label-input"]').trigger('focus')
     const options = wrapper.findAll('[data-test="label-option"]')
     expect(options).toHaveLength(2)
-    await options[1].trigger('mousedown')
+    await options[1].trigger('click')
 
     expect(wrapper.emitted('update:modelValue')![0][0]).toEqual(labels[1])
     expect(wrapper.find('[data-test="label-options"]').exists()).toBe(false)
@@ -108,7 +108,7 @@ describe('LabelSelect', () => {
 
     const create = wrapper.find('[data-test="label-create"]')
     expect(create.exists()).toBe(true)
-    await create.trigger('mousedown')
+    await create.trigger('click')
     await flushPromises()
 
     expect(wrapper.emitted('update:modelValue')![0][0]).toEqual({

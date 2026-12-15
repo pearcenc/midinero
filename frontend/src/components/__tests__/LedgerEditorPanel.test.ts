@@ -320,7 +320,7 @@ it('assigns and clears its single label', async () => {
   expect(wrapper.emitted('submit')?.at(-1)?.[0]).toMatchObject({ label_id: null })
 
   await input.trigger('focus')
-  await wrapper.get('[data-test="label-option"]').trigger('mousedown')
+  await wrapper.get('[data-test="label-option"]').trigger('click')
   await wrapper.get('form').trigger('submit')
   expect(wrapper.emitted('submit')?.at(-1)?.[0]).toMatchObject({ label_id: 3 })
 })
@@ -340,7 +340,7 @@ it('creates a new label from the editor and submits its id', async () => {
   const input = wrapper.get('[data-test="label-input"]')
   await input.trigger('focus')
   await input.setValue('Pets')
-  await wrapper.get('[data-test="label-create"]').trigger('mousedown')
+  await wrapper.get('[data-test="label-create"]').trigger('click')
   await flushPromises()
   expect(createLabel).toHaveBeenCalledWith('Pets', undefined)
 

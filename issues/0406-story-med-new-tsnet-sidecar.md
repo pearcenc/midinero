@@ -39,8 +39,7 @@ program on `tailscale.com/tsnet`, and nothing else in the app uses it yet.
   `scripts/build_payload.py` picks its target from `sys.platform` and
   `platform.machine()`. It builds the sidecar for the payload's own
   GOOS/GOARCH with `CGO_ENABLED=0` and `-trimpath`, and
-  `scripts/check_payload.py` verifies the binary is present.
-  `check_payload.py` does not yet run on Windows; that is #0430.
+  `scripts/check_payload.py` verifies the binary is present on both platforms.
 - **Supply chain and CI:** `go.mod` and `go.sum` are committed, the lockfile
   and cooldown gates cover Go modules, `osv-scanner` scans them, and CI runs
   `gofmt`, `go vet` and `go test` on `tailnet/`. The existing gates are
@@ -65,7 +64,7 @@ what stops a tailnet device from claiming another user's login.
 - No secret appears in its stdout, stderr or argv.
 - The payload built by the macOS arm64 and Windows x64 desktop jobs contains
   the sidecar for its own platform, and `check_payload.py` fails if it is
-  missing (on Windows, once #0430 runs it there).
+  missing on either platform.
 - CI's Go job and the Go supply-chain gates pass.
   [`docs/supply-chain.md`](../docs/supply-chain.md) and
   [`docs/linting.md`](../docs/linting.md) describe them.
