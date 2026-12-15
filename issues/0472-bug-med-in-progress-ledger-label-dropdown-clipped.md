@@ -1,8 +1,7 @@
 # 0472 — Ledger entry label dropdown is clipped at the bottom of the page
 
-**Found:** User report on 2026-11-24: opening the label selector in the ledger
-entry form shows only the first entry in the list; the rest is clipped at the
-bottom of the page. Not independently reproduced yet.
+**Found:** The user reported the clipping on 2026-11-24 and again on 2026-12-15.
+In the original report, only the first label was visible.
 **Affects:** `frontend/src/components/LedgerEditorPanel.vue`,
 `frontend/src/components/LabelSelect.vue`, ledger entry form layout
 

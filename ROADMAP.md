@@ -141,7 +141,7 @@ opt-in, and the sidecar owned by the shell across database switches.
 
 ### Ledger label selector clipping — #0472
 
-[Keep the label dropdown visible](issues/0472-bug-med-new-ledger-label-dropdown-clipped.md)
+[Keep the label dropdown visible](issues/0472-bug-med-in-progress-ledger-label-dropdown-clipped.md)
 when the ledger entry form is near the bottom of the window. The user reports
 only the first option is visible. Fold this bounded UI fix into shared form
 control work, including import review/onboarding if that first touches the
