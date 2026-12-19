@@ -41,6 +41,7 @@ const {
   approving,
 } = storeToRefs(store)
 const input = ref('')
+const composer = ref<HTMLTextAreaElement | null>(null)
 
 /** A file attached in the composer, before the message is sent (#0414). */
 interface Attachment {
@@ -203,7 +204,14 @@ async function send(): Promise<void> {
   const uploads = readyUploads.value
   input.value = ''
   attachments.value = []
+  composer.value?.focus()
   await store.send(text, uploads)
+}
+
+function onComposerEnter(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  if (!event.repeat) void send()
 }
 
 function stop(): void {
@@ -555,6 +563,21 @@ onMounted(() => {
           Turn on Data access so the assistant can open attached files.
         </p>
       </div>
+      <textarea
+        ref="composer"
+        v-model="input"
+        class="chat-composer"
+        rows="1"
+        data-test="chat-input"
+        aria-label="Message"
+        aria-describedby="chat-composer-help"
+        placeholder="Ask the assistant…"
+        :disabled="!hasActiveSession"
+        @keydown.enter.exact="onComposerEnter"
+      ></textarea>
+      <p id="chat-composer-help" class="chat-composer-help">
+        Enter to send · Shift+Enter for a new line
+      </p>
       <div class="chat-input-row">
         <button
           type="button"
@@ -575,24 +598,21 @@ onMounted(() => {
           data-test="chat-file-input"
           @change="onPicked"
         />
-        <input
-          v-model="input"
-          type="text"
-          data-test="chat-input"
-          placeholder="Ask the assistant…"
-          :disabled="!hasActiveSession || streaming"
-          @keyup.enter="send"
-        />
         <button
+          v-if="!streaming"
+          type="button"
           class="mn-btn mn-btn--primary"
           data-test="chat-send"
+          aria-label="Send message"
+          title="Send message"
           :disabled="!canSend"
           @click="send"
         >
           <Send :size="16" aria-hidden="true" />
         </button>
         <button
-          v-if="streaming"
+          v-else
+          type="button"
           class="mn-btn"
           data-test="chat-stop"
           :disabled="stopping"
@@ -805,6 +825,7 @@ onMounted(() => {
   margin-top: 2px;
 }
 .chat-input-bar {
+  flex-shrink: 0;
   padding: 12px 20px 20px;
 }
 .chat-panel--dragging {
@@ -848,14 +869,29 @@ onMounted(() => {
   display: flex;
   gap: 8px;
 }
-.chat-input-row input {
-  flex: 1;
-  min-width: 0;
+.chat-input-row button:last-child {
+  margin-inline-start: auto;
+}
+.chat-composer {
+  display: block;
+  width: 100%;
+  field-sizing: content;
+  min-height: calc(1lh + 22px);
+  max-height: min(calc(8lh + 22px), 30vh);
+  overflow-y: auto;
+  resize: none;
   padding: 10px 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--color-border);
   background: var(--color-surface);
   color: var(--color-text);
+  font: inherit;
+  line-height: 1.4;
+}
+.chat-composer-help {
+  margin: 4px 0 8px;
+  color: var(--color-text-muted);
+  font-size: 12px;
 }
 .approval-list {
   /* Pending write-approval confirmations can be very tall — the concrete
