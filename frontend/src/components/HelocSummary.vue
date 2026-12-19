@@ -85,6 +85,7 @@ async function load() {
   } catch (err) {
     if (current === request)
       error.value = err instanceof Error ? err.message : String(err)
+    return false
   } finally {
     if (current === request) loading.value = false
   }

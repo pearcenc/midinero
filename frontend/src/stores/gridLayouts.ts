@@ -7,6 +7,7 @@ import {
   saveGridLayout,
   type SavedGridLayout,
 } from '@/api/gridLayouts'
+import { useDataSyncStore } from '@/stores/dataSync'
 import type { GridId } from '@/components/grid/useGridColumns'
 import type { GridLayout } from '@/utils/gridColumns'
 
@@ -18,6 +19,7 @@ import type { GridLayout } from '@/utils/gridColumns'
 export const useGridLayoutsStore = defineStore('gridLayouts', () => {
   const layouts = ref<Partial<Record<GridId, GridLayout>>>({})
   const loaded = ref(false)
+  const readRevision = ref(-1)
   const error = ref<string | null>(null)
   // Only the newest write per grid may land its response, so a slow reply to
   // an older write cannot undo a newer one.
@@ -31,13 +33,14 @@ export const useGridLayoutsStore = defineStore('gridLayouts', () => {
     return { order: saved.order, hidden: saved.hidden, widths: saved.widths }
   }
 
-  async function load(): Promise<void> {
+  async function load(): Promise<boolean> {
+    const revision = useDataSyncStore().database
     const request = ++loadSequence
     const startedAt = sequence
     const pending = new Set(writes.value.keys())
     try {
       const body = await listGridLayouts()
-      if (request !== loadSequence) return
+      if (request !== loadSequence) return false
       const next: Partial<Record<GridId, GridLayout>> = {}
       const ids = new Set([
         ...Object.keys(body.layouts),
@@ -54,11 +57,14 @@ export const useGridLayoutsStore = defineStore('gridLayouts', () => {
       }
       layouts.value = next
       loaded.value = true
+      readRevision.value = revision
       error.value = null
+      return true
     } catch (err) {
-      if (request !== loadSequence) return
       // Every grid still works at its defaults.
-      error.value = err instanceof Error ? err.message : String(err)
+      if (request === loadSequence)
+        error.value = err instanceof Error ? err.message : String(err)
+      return false
     }
   }
 
@@ -106,5 +112,5 @@ export const useGridLayoutsStore = defineStore('gridLayouts', () => {
     }
   }
 
-  return { layouts, loaded, error, writing, load, save, reset }
+  return { layouts, loaded, readRevision, error, writing, load, save, reset }
 })

@@ -50,4 +50,6 @@ lists UI surfaces, non-database sources and lifecycle boundaries. The same
 HTTP integration module checks that two independent SSE clients see committed
 browser, repository and MCP writes, file-backed preferences and backup status.
 It checks read and rollback silence, reconnect catch-up, and shutdown with a
-connected stream.
+connected stream. Regression tests also exercise malformed runtime inputs,
+failed refresh retry, concurrent pagination, and a ledger draft preserving
+a label committed by another client.

@@ -92,7 +92,7 @@ function loadFrame(): void {
       )
     : null
 }
-async function load(passive = false): Promise<void> {
+async function load(passive = false): Promise<void | false> {
   const request = ++requestId
   if (!passive) {
     clearTimeout(graceTimer)
@@ -126,6 +126,7 @@ async function load(passive = false): Promise<void> {
   } catch (err) {
     if (request === requestId)
       error.value = err instanceof Error ? err.message : String(err)
+    return false
   } finally {
     if (request === requestId) loading.value = false
   }

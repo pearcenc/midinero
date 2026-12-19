@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,13 +49,14 @@ def _stamp(path: Path) -> tuple[int, int, int, int, int] | None:
 @dataclass(frozen=True)
 class RuntimeSnapshot:
     settings: object
-    backups: tuple[bool, str | None]
-    model: tuple[object, ...]
-    service_status: tuple[object, ...]
+    backups: object
+    codex: object
+    credentials: object
+    sandbox: object
 
 
 class RuntimeFiles:
-    """Check metadata centrally and recompute projections only when needed."""
+    """Sample independent sources, retaining a failing source's last good value."""
 
     def __init__(self, database: Path | None) -> None:
         self.database = database
@@ -63,8 +64,21 @@ class RuntimeFiles:
         self.latest: str | None = None
         self.profile_stamp: object = None
         self.expiry: dt.datetime | None = None
+        self.values: dict[str, object] = {}
+        self.failed: set[str] = set()
 
-    def sample(self) -> RuntimeSnapshot:
+    def _read(self, name: str, read: Callable[[], object]) -> object:
+        try:
+            self.values[name] = read()
+        except Exception:
+            if name not in self.failed:
+                log.warning("Could not sample live %s state", name, exc_info=True)
+                self.failed.add(name)
+        else:
+            self.failed.discard(name)
+        return self.values.get(name)
+
+    def _backups(self) -> tuple[bool, str | None]:
         root = backup.backup_root()
         folder = (
             backup.database_folder(self.database, root)
@@ -75,7 +89,9 @@ class RuntimeFiles:
         if backup_stamp != self.backup_stamp:
             self.latest = backup.latest_automatic(self.database)
             self.backup_stamp = backup_stamp
+        return root is not None, self.latest
 
+    def _codex(self) -> tuple[object, ...]:
         home = codex_profile.codex_home()
         profile_stamp = (
             home,
@@ -92,21 +108,24 @@ class RuntimeFiles:
             )
             self.profile_stamp = profile_stamp
         refresh = codex_refresh.refresher().last
+        return (
+            profile_stamp,
+            _stamp(home / "models_cache.json"),
+            self.expiry is not None and dt.datetime.now(dt.UTC) >= self.expiry,
+            codex_login.supervisor().progress(),
+            refresh.reason if refresh and refresh.outcome == "failed" else None,
+        )
+
+    def _credentials(self) -> tuple[object, ...]:
+        return model_sources.current().active, model_sources.credential_files_stamp()
+
+    def sample(self) -> RuntimeSnapshot:
         return RuntimeSnapshot(
-            settings=_stamp(settings_file.path()),
-            backups=(root is not None, self.latest),
-            model=(
-                model_sources.current().active,
-                profile_stamp,
-                _stamp(home / "models_cache.json"),
-                self.expiry is not None and dt.datetime.now(dt.UTC) >= self.expiry,
-                model_sources.credential_files_stamp(),
-            ),
-            service_status=(
-                host_status(settings),
-                codex_login.supervisor().progress(),
-                refresh.reason if refresh and refresh.outcome == "failed" else None,
-            ),
+            settings=self._read("settings", lambda: _stamp(settings_file.path())),
+            backups=self._read("backup", self._backups),
+            codex=self._read("Codex", self._codex),
+            credentials=self._read("provider credentials", self._credentials),
+            sandbox=self._read("sandbox", lambda: host_status(settings)),
         )
 
 
@@ -197,16 +216,15 @@ class LiveUpdates:
                         "Could not sample the live database revision", exc_info=True
                     )
 
-                try:
-                    runtime = await asyncio.to_thread(files.sample)
-                    runtime_changed = (
-                        last_runtime is not None and runtime != last_runtime
-                    )
-                    if last_runtime is not None and runtime.model != last_runtime.model:
+                runtime = await asyncio.to_thread(files.sample)
+                if last_runtime is not None:
+                    runtime_changed = runtime != last_runtime
+                    if (
+                        runtime.codex != last_runtime.codex
+                        or runtime.credentials != last_runtime.credentials
+                    ):
                         model_catalog.clear_cache()
-                    last_runtime = runtime
-                except OSError:
-                    log.warning("Could not sample local runtime state", exc_info=True)
+                last_runtime = runtime
                 day = clock.today()
                 self._publish(
                     data=data_changed or day != last_day, runtime=runtime_changed

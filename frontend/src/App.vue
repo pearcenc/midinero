@@ -22,17 +22,18 @@ const identity = useIdentityStore()
 const labels = useLabelsStore()
 const payees = usePayeesStore()
 const help = useWorkflowHelpStore()
-useServerRefresh(() =>
-  Promise.allSettled([
-    store.load(),
-    ...(labels.loaded ? [labels.load()] : []),
-    ...(payees.loaded ? [payees.load()] : []),
-  ]),
-)
+useServerRefresh(() => store.load())
+useServerRefresh(() => {
+  if (labels.loaded) return labels.load()
+})
+useServerRefresh(() => {
+  if (payees.loaded) return payees.load()
+})
 useServerRefresh(
   () => grids.load(),
   'database',
   () => grids.writing,
+  grids.readRevision,
 )
 useServerRefresh(() => identity.load(), 'connection')
 useServerRefresh(() => chatStore.loadSessions(true), 'any')

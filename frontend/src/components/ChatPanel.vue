@@ -28,7 +28,7 @@ const store = useChatStore()
 const router = useRouter()
 useServerRefresh(
   () => store.refreshMessages(),
-  'database',
+  'any',
   () => !store.open || store.streaming,
 )
 const {

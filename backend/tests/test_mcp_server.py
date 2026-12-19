@@ -823,3 +823,46 @@ async def test_live_client_does_not_delay_server_shutdown(
         server.should_exit = True
         await asyncio.wait_for(asyncio.shield(task), 3)
         assert [line async for line in lines if line] == []
+
+
+async def test_live_settings_and_database_survive_a_broken_codex_profile(
+    endpoint: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(profile))
+    (profile / "config.toml").write_text('model = "synthetic"')
+    # This syntactically valid token has an out-of-range numeric expiry.
+    (profile / "auth.json").write_text(
+        json.dumps(
+            {
+                "auth_mode": "chatgpt",
+                "tokens": {
+                    "access_token": "e30.eyJleHAiOjFlMzAwfQ.sig",
+                    "account_id": "synthetic",
+                },
+            }
+        )
+    )
+    async with (
+        httpx.AsyncClient(base_url=endpoint, trust_env=False) as browser,
+        browser.stream("GET", "/api/live-updates") as response,
+    ):
+        lines = response.aiter_lines()
+        epoch, db, runtime = await _revision(lines)
+
+        def bad_profile() -> None:
+            raise ValueError("synthetic profile failure")
+
+        # Keep a runtime source faulty while checking independent revisions.
+        monkeypatch.setattr(live_updates.codex_profile, "load", bad_profile)
+        (profile / "config.toml").write_text('model = "synthetic-updated"')
+        assert (
+            await browser.post("/api/settings/help/bills/dismiss")
+        ).status_code == 200
+        assert await _revision(lines) == (epoch, db, runtime + 1)
+
+        async with SessionFactory() as session:
+            await repo.create_label(session, "Live despite broken profile")
+            await session.commit()
+        assert await _revision(lines) == (epoch, db + 1, runtime + 1)

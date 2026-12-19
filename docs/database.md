@@ -249,7 +249,8 @@ file metadata, the selected Codex profile and local model cache, Codex login
 and refresh status, and local sandbox availability. The automatic-backup
 directory is scanned only when its metadata changes. The local day also
 invalidates time-dependent data such as HELOC staleness, recurring items,
-forecast and budget. The observer publishes coarse counters only and keeps
+forecast and budget. A failing runtime source retains its last good value while the other sources
+continue sampling. The observer publishes coarse counters only and keeps
 one current value for all subscribers. The event carries no record data,
 identity values, paths, credentials or tool arguments.
 

@@ -234,6 +234,33 @@ describe('LedgerEditorPanel', () => {
     )
   })
 
+  it.each([
+    {
+      transfer: transferLeg.transfer,
+      expected: { memo: 'Updated memo', kind: 'transfer' },
+    },
+    { transfer: null, expected: { memo: 'Updated memo' } },
+  ])(
+    'patches a transfer memo with the appropriate paired marker',
+    async ({ transfer, expected }) => {
+      const wrapper = mountPanel({ entry: { ...transferLeg, transfer } })
+      await wrapper.get('[data-test="tab-withdrawal"]').trigger('click')
+      await wrapper.get('[data-test="field-memo"]').setValue('Updated memo')
+      await wrapper.get('[data-test="tab-transfer"]').trigger('click')
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.emitted('submit')?.at(-1)?.[1]).toEqual(expected)
+    },
+  )
+
+  it('changes a paired transfer label without sending its kind or financial fields', async () => {
+    const wrapper = mountPanel({
+      entry: { ...transferLeg, label_id: utilities.id, label: utilities },
+    })
+    await wrapper.get('[data-test="label-clear"]').trigger('click')
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('submit')?.at(-1)?.[1]).toEqual({ label_id: null })
+  })
+
   it('emits delete for an existing entry', () => {
     const wrapper = mountPanel({ entry: importedEdited })
     wrapper.find('[data-test="delete"]').trigger('click')

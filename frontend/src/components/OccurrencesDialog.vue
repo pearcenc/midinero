@@ -83,6 +83,7 @@ async function load(passive = false) {
     }))
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+    return false
   } finally {
     if (current === occurrenceRead) loading.value = false
   }

@@ -63,7 +63,7 @@ export const useChatStore = defineStore('chat', () => {
   const approving = ref(false)
 
   let sessionRead = 0
-  async function loadSessions(passive = false): Promise<void> {
+  async function loadSessions(passive = false): Promise<void | false> {
     const request = ++sessionRead
     if (!passive) loading.value = true
     try {
@@ -74,6 +74,7 @@ export const useChatStore = defineStore('chat', () => {
     } catch (err) {
       if (request === sessionRead && !passive)
         error.value = err instanceof Error ? err.message : String(err)
+      return false
     } finally {
       if (request === sessionRead) loading.value = false
     }
@@ -148,7 +149,7 @@ export const useChatStore = defineStore('chat', () => {
     await refreshMessages(false)
   }
 
-  async function refreshMessages(passive = true): Promise<void> {
+  async function refreshMessages(passive = true): Promise<void | false> {
     const id = activeSessionId.value
     if (id == null || (passive && streaming.value)) return
     const request = ++messageRead
@@ -156,7 +157,7 @@ export const useChatStore = defineStore('chat', () => {
       request !== messageRead || activeSessionId.value !== id || streaming.value
     try {
       const loaded = (await listMessages(id)).map(hydrateWorkTrail)
-      if (stale()) return
+      if (stale()) return false
       const expanded = new Set(
         messages.value.flatMap(
           (message) =>
@@ -176,6 +177,8 @@ export const useChatStore = defineStore('chat', () => {
         // Keep the composer draft; this session can no longer accept it.
         messages.value = []
         error.value = 'This chat session is no longer available.'
+      } else {
+        return false
       }
     }
   }

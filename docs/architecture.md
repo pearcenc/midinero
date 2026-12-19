@@ -278,13 +278,14 @@ and the shell's stop, restore, and reload sequence keep their existing behavior.
 
 The Pinia `dataSync` store coordinates refreshes. Mounted consumers reuse their
 normal read APIs and stage work during an incompatible save or edit. A single
-pending refresh absorbs a burst while a read is in progress. The live feed also
+pending refresh absorbs a burst while a read is in progress. A failed read
+can retry on reconnect or on the next relevant revision. The live feed also
 covers built-in chat writes, so a chat tool result only updates the chat UI.
 
 | Surface | Refreshed state |
 |---|---|
 | Sidebar and Accounts | Account names, balances, and terms. Focused opening-balance input keeps its draft. |
-| Ledger and Search | Loaded rows, totals, reconciliation, HELOC details, labels and payee choices. Search keeps its submitted query and separate draft filters. |
+| Ledger and Search | Loaded rows, totals, reconciliation, HELOC details, labels and payee choices. Search keeps its submitted query and separate draft filters. Ledger saves send only edited fields and paired transfer edits follow the transfer write path. |
 | Bills, Forecast and Budget | Recurring rows and occurrence details, projections, actuals, label usage and visibility. Date ranges, sorting, selections and editor drafts are kept across refreshes. |
 | Imports | Available accounts and committed Money-import eligibility and summary. Uploads, passwords, reviewed previews and label choices belong to the current form. The commit endpoint revalidates the preview against the current database. |
 | Browser chat, history and reports | Session summaries, persisted messages and report metadata/revisions. Active chat tokens, approvals and unsent attachments stay with their current session. A report reloads its frame when the displayed revision changes and preserves explicitly selected historical revisions. |

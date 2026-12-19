@@ -155,6 +155,8 @@ function clearBudgetFilters() {
 
 const sync = useDataSyncStore()
 let searchRead = 0
+let liveRead: Promise<boolean | void> | undefined
+let olderRead: Promise<void> | undefined
 async function runSearch(): Promise<void> {
   const request = ++searchRead
   const revision = sync.database
@@ -182,7 +184,20 @@ async function runSearch(): Promise<void> {
 }
 
 async function loadOlder(): Promise<void> {
-  if (loadingOlder.value || !prevCursor.value) return
+  const request = searchRead
+  while (liveRead) await liveRead.catch(() => undefined)
+  if (request !== searchRead || loading.value || olderRead || !prevCursor.value) return
+  const pending = loadOlderPage(prevCursor.value)
+  olderRead = pending
+  try {
+    await pending
+  } finally {
+    olderRead = undefined
+    loadingOlder.value = false
+  }
+}
+
+async function loadOlderPage(cursor: string): Promise<void> {
   loadingOlder.value = true
   error.value = null
   const list = resultsList.value
@@ -192,7 +207,7 @@ async function loadOlder(): Promise<void> {
     const request = searchRead
     const page = await searchLedger({
       ...searchStore.submittedQuery!,
-      before: prevCursor.value,
+      before: cursor,
     })
     if (request !== searchRead) return
     searchStore.entries = page.entries.concat(entries.value)
@@ -203,8 +218,6 @@ async function loadOlder(): Promise<void> {
     }
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    loadingOlder.value = false
   }
 }
 
@@ -254,13 +267,25 @@ async function openLabelModal(): Promise<void> {
   }
 }
 
-async function refreshResults(): Promise<void> {
+async function refreshResults() {
+  const pending = readRefreshedResults(olderRead)
+  liveRead = pending
+  try {
+    return await pending
+  } finally {
+    if (liveRead === pending) liveRead = undefined
+  }
+}
+
+async function readRefreshedResults(paging: Promise<void> | undefined) {
+  const beforePaging = searchRead
+  if (paging) await paging
+  if (beforePaging !== searchRead) return false
   const submitted = searchStore.submittedQuery
   if (!submitted) return
   const request = ++searchRead
   const revision = sync.database
   const desiredCount = entries.value.length
-  const initialCursor = prevCursor.value
   let page = await searchLedger({
     ...submitted,
     limit: Math.min(Math.max(desiredCount, PAGE_SIZE), 200),
@@ -279,7 +304,7 @@ async function refreshResults(): Promise<void> {
     })
     refreshed.unshift(...page.entries)
   }
-  if (request !== searchRead || prevCursor.value !== initialCursor) return
+  if (request !== searchRead) return false
   searchStore.totalMatches = total_matches
   searchStore.totalSum = total_sum
   searchStore.entries = refreshed

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Landmark } from '@lucide/vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
   acceptManualMatch,
@@ -12,6 +12,7 @@ import {
   unmatchReconciliation,
   updateLedgerEntry,
 } from '@/api/ledger'
+import type { LedgerEntryDraft, LedgerMutation } from '@/api/ledger'
 import { bulkSetSearchLabel } from '@/api/ledgerSearch'
 import { useAccountsStore } from '@/stores/accounts'
 import { useServerRefresh } from '@/stores/dataSync'
@@ -72,6 +73,7 @@ const reconcileEntry = ref<LedgerEntry | null>(null)
 // Load the most recent page and snap to the bottom (edits, account switches,
 // initial open). Never walks the whole history.
 let ledgerRead = 0
+let liveRead: Promise<boolean | void> | undefined
 const saving = ref(0)
 async function loadTail(options: { minLoadingMs?: number } = {}) {
   const { minLoadingMs = 0 } = options
@@ -110,9 +112,18 @@ async function loadTail(options: { minLoadingMs?: number } = {}) {
 }
 
 async function refreshLedger() {
+  const pending = refreshRows()
+  liveRead = pending
+  try {
+    return await pending
+  } finally {
+    if (liveRead === pending) liveRead = undefined
+  }
+}
+
+async function refreshRows() {
   const request = ++ledgerRead
   const id = accountId()
-  const initialCursor = prevCursor.value
   const desiredCount = Math.max(entries.value.length, PAGE_SIZE)
   let page = await fetchLedger(id, { limit: Math.min(desiredCount, 200) })
   const refreshed = [...page.entries]
@@ -127,7 +138,7 @@ async function refreshLedger() {
     })
     refreshed.unshift(...page.entries)
   }
-  if (request !== ledgerRead || prevCursor.value !== initialCursor) return
+  if (request !== ledgerRead) return false
   entries.value = refreshed
   prevCursor.value = page.prev_cursor
 }
@@ -137,11 +148,18 @@ async function refreshLedger() {
 // tail stays in memory; when prevCursor is null there is no older history left
 // to fetch.
 async function loadOlder() {
-  if (loadingOlder.value || !prevCursor.value) return
+  const request = ledgerRead
+  while (liveRead) await liveRead.catch(() => undefined)
+  if (
+    request !== ledgerRead ||
+    loading.value ||
+    loadingOlder.value ||
+    !prevCursor.value
+  )
+    return
   loadingOlder.value = true
   error.value = null
   try {
-    const request = ledgerRead
     const page = await fetchLedger(accountId(), {
       before: prevCursor.value,
       limit: PAGE_SIZE,
@@ -196,7 +214,7 @@ async function confirmLabelChange(labelId: number | null): Promise<void> {
   savingLabel.value = true
   error.value = null
   saving.value++
-  ledgerRead++
+  if (!loading.value) ledgerRead++
   try {
     await bulkSetSearchLabel({ entry_ids: [...ids], label_id: labelId })
     const label = labelsStore.labels.find((l) => l.id === labelId) ?? null
@@ -216,27 +234,21 @@ async function confirmLabelChange(labelId: number | null): Promise<void> {
   }
 }
 
-async function onSubmit(payload: {
-  date: string
-  amount: string
-  kind: 'withdrawal' | 'deposit' | 'transfer'
-  payee?: string | null
-  memo: string | null
-  check_num: string | null
-  label_id?: number | null
-  to_account_id?: number | null
-}) {
+async function onSubmit(payload: LedgerEntryDraft, edits: LedgerMutation) {
   if (!identity.canWrite) return
   saving.value++
-  ledgerRead++
+  if (!loading.value) ledgerRead++
   try {
     if (selectedEntry.value == null) {
       await createLedgerEntry(accountId(), {
         ...payload,
         memo: payload.memo ?? null,
       })
+    } else if (Object.keys(edits).length) {
+      await updateLedgerEntry(accountId(), selectedEntry.value.id, edits)
     } else {
-      await updateLedgerEntry(accountId(), selectedEntry.value.id, payload)
+      selectedEntry.value = null
+      return
     }
     selectedEntry.value = null
     await loadTail()
@@ -251,7 +263,7 @@ async function onDelete(entryId: number) {
   if (!identity.canWrite) return
   if (!window.confirm('Delete this transaction?')) return
   saving.value++
-  ledgerRead++
+  if (!loading.value) ledgerRead++
   try {
     await deleteLedgerEntry(accountId(), entryId)
     selectedEntry.value = null
@@ -275,7 +287,7 @@ async function onAccept(entry: LedgerEntry) {
   if (!identity.canWrite) return
   error.value = null
   saving.value++
-  ledgerRead++
+  if (!loading.value) ledgerRead++
   try {
     await acceptReconciliation(accountId(), entry.id)
     await loadTail()
@@ -297,7 +309,7 @@ async function onUnmatch(entry: LedgerEntry) {
     return
   error.value = null
   saving.value++
-  ledgerRead++
+  if (!loading.value) ledgerRead++
   try {
     await unmatchReconciliation(accountId(), entry.id)
     await loadTail()
@@ -314,7 +326,7 @@ async function onManualAccept(entry: LedgerEntry) {
   if (!identity.canWrite) return
   error.value = null
   saving.value++
-  ledgerRead++
+  if (!loading.value) ledgerRead++
   try {
     await acceptManualMatch(accountId(), entry.id)
     await loadTail()
@@ -329,7 +341,7 @@ async function onManualUnmatch(entry: LedgerEntry) {
   if (!identity.canWrite) return
   error.value = null
   saving.value++
-  ledgerRead++
+  if (!loading.value) ledgerRead++
   try {
     await unmatchManualMatch(accountId(), entry.id)
     await loadTail()
@@ -384,6 +396,10 @@ useServerRefresh(
     showLabelModal.value ||
     reconcileOpen.value,
 )
+
+onBeforeUnmount(() => {
+  ledgerRead++
+})
 
 // Exposed for unit tests to drive the paging deterministically.
 defineExpose({ loadTail, loadOlder, entries, prevCursor })

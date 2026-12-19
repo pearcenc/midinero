@@ -59,6 +59,7 @@ async function loadItems() {
     items.value = all.filter((row) => row.kind === entryKind.value && !row.budget_only)
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+    return false
   } finally {
     loading.value = false
   }

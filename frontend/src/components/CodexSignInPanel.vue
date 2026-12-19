@@ -22,7 +22,7 @@ function stopPolling(): void {
   timer = null
 }
 
-async function refresh(): Promise<void> {
+async function refresh(): Promise<void | false> {
   const request = ++statusRead
   try {
     const wasPending = status.value?.state === 'pending'
@@ -38,6 +38,7 @@ async function refresh(): Promise<void> {
     }
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+    return false
   }
 }
 

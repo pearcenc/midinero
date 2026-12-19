@@ -110,6 +110,7 @@ async function load(passive = false) {
       error.value = err instanceof Error ? err.message : String(err)
       data.value = null
     }
+    return false
   } finally {
     if (id === requestId) loading.value = false
   }

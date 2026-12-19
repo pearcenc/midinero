@@ -56,4 +56,35 @@ describe('live revisions', () => {
     await flushPromises()
     expect(reload).toHaveBeenCalledTimes(2)
   })
+
+  it('retries a failed revision on same-cursor reconnect without retrying in a loop', async () => {
+    setActivePinia(createPinia())
+    const sync = useDataSyncStore()
+    const scope = effectScope()
+    let reject!: (reason: Error) => void
+    const reload = vi
+      .fn<() => Promise<unknown>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, fail) => {
+            reject = fail
+          }),
+      )
+      .mockResolvedValueOnce(undefined)
+    scope.run(() => useServerRefresh(reload))
+    sync.receive(`${epoch}/0/0`)
+    await nextTick()
+    reject(new Error('connection lost during the read'))
+    await flushPromises()
+    expect(reload).toHaveBeenCalledTimes(1)
+
+    sync.connection++
+    sync.receive(`${epoch}/0/0`)
+    await flushPromises()
+    expect(reload).toHaveBeenCalledTimes(2)
+    sync.connection++
+    await flushPromises()
+    expect(reload).toHaveBeenCalledTimes(2)
+    scope.stop()
+  })
 })

@@ -53,27 +53,35 @@ export function useServerRefresh(
   refresh: () => void | Promise<unknown>,
   scope: Scope = 'database',
   blocked: () => boolean = () => false,
+  initialRevision?: number,
 ): void {
   const sync = useDataSyncStore()
-  let applied = sync[scope]
+  let applied = initialRevision ?? sync[scope]
+  let attempted: { revision: number; connection: number } | undefined
   let active = true
   let pending = false
 
   async function drain(): Promise<void> {
-    if (!active || pending || blocked() || applied === sync[scope]) return
-    applied = sync[scope]
+    const revision = sync[scope]
+    const connection = sync.connection
+    if (!active || pending || blocked() || applied === revision) return
+    if (attempted?.revision === revision && attempted.connection === connection) return
+
+    attempted = { revision, connection }
     pending = true
     try {
-      await refresh()
+      if ((await refresh()) !== false) applied = revision
     } catch {
-      // The consumer owns errors. A later revision can retry a failed read.
+      // The next revision or connection retries a failed read.
     } finally {
       pending = false
-      if (active && applied !== sync[scope]) void drain()
+      void drain()
     }
   }
 
-  watch([() => sync[scope], blocked], () => void drain())
+  watch([() => sync[scope], () => sync.connection, blocked], () => void drain(), {
+    immediate: true,
+  })
   onScopeDispose(() => {
     active = false
   })

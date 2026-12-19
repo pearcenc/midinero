@@ -184,7 +184,7 @@ const modelCatalog = ref<ModelCatalog | null>(null)
 
 let catalogRead = 0
 let catalogRequest: Promise<ModelCatalog> | undefined
-async function loadModelCatalog(fresh = false): Promise<void> {
+async function loadModelCatalog(fresh = false): Promise<void | false> {
   if (fresh) catalogRequest = undefined
   const request = ++catalogRead
   const pending = (catalogRequest ??= getModelCatalog())
@@ -205,6 +205,7 @@ async function loadModelCatalog(fresh = false): Promise<void> {
       fallback_efforts: [],
       models: [],
     }
+    return false
   } finally {
     if (catalogRequest === pending) catalogRequest = undefined
   }
@@ -228,18 +229,15 @@ watch(modelSourceRefreshBlocked, (blocked) => {
 async function adoptModelSources(
   sources: ModelSources,
   passive: boolean,
-): Promise<void> {
+): Promise<void | false> {
   modelSources.value = sources
   activeModelSource.value = sources.active_source
   if (!passive) customApiDraftSelected.value = false
-  await loadModelCatalog(passive)
+  return loadModelCatalog(passive)
 }
 
-async function loadModelSources(passive = false): Promise<void> {
-  if (!identity.canWrite) {
-    await loadModelCatalog()
-    return
-  }
+async function loadModelSources(passive = false): Promise<void | false> {
+  if (!identity.canWrite) return loadModelCatalog()
   const request = ++sourcesRead
   const sources = await getModelSources()
   if (request !== sourcesRead) return
@@ -247,7 +245,7 @@ async function loadModelSources(passive = false): Promise<void> {
     stagedSources = { request, sources }
     return
   }
-  await adoptModelSources(sources, passive)
+  return adoptModelSources(sources, passive)
 }
 
 async function selectConfiguration(mode: string): Promise<void> {
@@ -337,7 +335,7 @@ let settingsRead = 0
 const settingsLoading = ref(false)
 const settingsBusy = () =>
   Boolean(savingSetting.value || savingAgentTool.value || modelSourceRefreshBlocked())
-async function loadSettings(): Promise<void> {
+async function loadSettings(): Promise<void | false> {
   const request = ++settingsRead
   settingsLoading.value = true
   try {
@@ -353,6 +351,7 @@ async function loadSettings(): Promise<void> {
   } catch (err) {
     if (request === settingsRead)
       error.value = err instanceof Error ? err.message : String(err)
+    return false
   } finally {
     settingsLoading.value = false
   }
@@ -373,8 +372,8 @@ useServerRefresh(loadSettings, 'any', () => settingsLoading.value || settingsBus
 useServerRefresh(() => loadModelSources(true), 'runtime', modelSourceRefreshBlocked)
 useServerRefresh(
   async () => {
-    if (activeTab.value === 'models') await loadModelCatalog()
-    if (activeTab.value === 'system') await loadSystem()
+    if (activeTab.value === 'models') return loadModelCatalog()
+    if (activeTab.value === 'system') return loadSystem()
   },
   'connection',
   () => savingConfiguration.value || systemLoading.value,
@@ -399,13 +398,14 @@ watch(activeTab, (tab) => {
   }
 })
 
-async function loadSystem(): Promise<void> {
+async function loadSystem(): Promise<void | false> {
   systemLoading.value = true
   error.value = null
   try {
     systemConfig.value = await getSystemConfiguration()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+    return false
   } finally {
     systemLoading.value = false
   }

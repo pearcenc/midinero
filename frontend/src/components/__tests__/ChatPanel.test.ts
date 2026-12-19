@@ -13,6 +13,7 @@ import {
   uploadFiles,
   type ChatStreamEvent,
 } from '@/api/chat'
+import { useDataSyncStore } from '@/stores/dataSync'
 import { useChatStore } from '@/stores/chat'
 import type { ChatMessage, ChatSession, ChatUpload } from '@/api/types'
 
@@ -259,6 +260,46 @@ describe('ChatPanel', () => {
     expect(chip.find('[data-test="upload-chip-notice"]').text()).toContain(
       'local sandbox',
     )
+  })
+
+  it('refreshes saved attachment metadata for a sandbox change and leaves the composer intact', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    const sent: ChatMessage = {
+      id: 1,
+      role: 'user',
+      content: 'Sent',
+      created_at: 't',
+      uploads: [upload({ message_id: 1, name: 'data.csv' })],
+    }
+    vi.mocked(listMessages).mockResolvedValue([sent])
+    const { wrapper, store } = await mountPanel()
+    const sync = useDataSyncStore()
+    const epoch = 'a'.repeat(32)
+    sync.receive(`${epoch}/0/0`)
+    store.openChat(5)
+    await flushPromises()
+    const composer = wrapper.get<HTMLTextAreaElement>('[data-test="chat-input"]')
+    await composer.setValue('Unsent follow-up')
+
+    vi.mocked(listMessages).mockResolvedValue([
+      {
+        ...sent,
+        uploads: [
+          upload({
+            message_id: 1,
+            name: 'data.csv',
+            in_sandbox: false,
+            sandbox_notice: 'Needs the local sandbox',
+          }),
+        ],
+      },
+    ])
+    sync.receive(`${epoch}/0/1`)
+    await flushPromises()
+    expect(wrapper.get('[data-test="upload-chip-notice"]').text()).toContain(
+      'Needs the local sandbox',
+    )
+    expect(composer.element.value).toBe('Unsent follow-up')
   })
 
   it('renders a stored Markdown reply as a table and keeps user Markdown literal', async () => {

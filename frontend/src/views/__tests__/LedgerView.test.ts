@@ -6,7 +6,7 @@ import { getHelocDetail, listAccounts } from '@/api/accounts'
 import { fetchLedger, type LedgerPageQuery } from '@/api/ledger'
 import { bulkSetSearchLabel } from '@/api/ledgerSearch'
 import { listLabels } from '@/api/recurring'
-import type { LedgerEntry } from '@/api/types'
+import type { LedgerEntry, LedgerPage } from '@/api/types'
 import { useDataSyncStore } from '@/stores/dataSync'
 import LedgerView from '@/views/LedgerView.vue'
 
@@ -315,6 +315,45 @@ describe('LedgerView', () => {
     await flushPromises()
 
     expect(vi.mocked(fetchLedger).mock.calls.length).toBeGreaterThan(callsAfterMount)
+  })
+
+  it('pages from the refreshed cursor when scrolling during a live read', async () => {
+    const pinia = createPinia()
+    const first = {
+      account_id: 1,
+      balance_before: '0',
+      entries: Array.from({ length: 100 }, (_, index) => entry(100 + index)),
+      prev_cursor: 'old',
+      next_cursor: null,
+    }
+    let finish!: (page: LedgerPage) => void
+    vi.mocked(fetchLedger)
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      )
+      .mockResolvedValueOnce({ ...first, entries: [entry(90)], prev_cursor: null })
+    const wrapper = mount(LedgerView, {
+      props: { id: '1' },
+      global: { plugins: [pinia] },
+    })
+    await flushPromises()
+    useDataSyncStore(pinia).database++
+    await flushPromises()
+    const paging = vmOf(wrapper).loadOlder()
+    expect(fetchLedger).toHaveBeenCalledTimes(2)
+
+    const refreshed = Array.from({ length: 100 }, (_, index) => entry(102 + index))
+    finish({ ...first, entries: refreshed, prev_cursor: 'fresh' })
+    await paging
+    expect(fetchLedger).toHaveBeenLastCalledWith(1, { before: 'fresh', limit: 100 })
+    expect(vmOf(wrapper).entries.map(({ id }) => id)).toEqual([
+      90,
+      ...refreshed.map(({ id }) => id),
+    ])
   })
 
   it('sets one label on individually checked ledger rows', async () => {

@@ -44,13 +44,14 @@ const preset = ref<SpanPreset>('90')
 const fallback = forecastSpan('90', new Date())
 const customRange = ref<ForecastSpanRange>(fallback)
 
-async function reload(passive = false): Promise<void> {
+async function reload(passive = false): Promise<void | false> {
   error.value = null
   try {
     const range = forecastSpan(preset.value, new Date(), customRange.value)
     await store.load(range.start, range.end, passive)
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+    return false
   }
 }
 
