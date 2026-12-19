@@ -2034,6 +2034,11 @@ end:
   the message counts are returned with the session list through one grouped
   repository query rather than loading every transcript.
 
+  The panel's message composer grows with wrapped or pasted text, up to eight
+  lines or 30% of the viewport height, then scrolls internally. Enter sends and
+  Shift+Enter inserts a new line. The composer remains editable during a reply
+  so the user can draft a follow-up.
+
 - **Approval change tables.** Every write tool's `approval_request` carries a
   structured `changes` payload — `{ "columns": [...], "rows": [[...]] }` — so the
   browser renders the pending change as an **HTML table with column headers**
