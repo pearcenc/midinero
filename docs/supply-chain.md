@@ -203,7 +203,7 @@ that needs it, the way `.cooldown-allowlist` does on the backend. Remove the
 entry once the version has aged past the window.
 
 The active exceptions are security remediations: certifi in the backend,
-Vite/Vitest in the frontend, and
+Vitest and its mocker in the frontend, and
 Electron/Undici in the desktop shell. They remain fully pinned and hash-locked;
 the exception changes release age only, not integrity or vulnerability scanning.
 
