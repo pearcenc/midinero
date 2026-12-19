@@ -30,6 +30,8 @@ from anyio import CancelScope
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, BinaryContent, RunContext
 from pydantic_ai.toolsets import FunctionToolset
+from sqlalchemy import inspect as inspect_model
+from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.repositories as repo
 import app.services as services
@@ -58,7 +60,7 @@ from app.memory import (
     explicitly_requested_memory,
     is_transient_memory,
 )
-from app.models import Account, EntryKind
+from app.models import Account, EntryKind, LinkStatus, OccurrenceStatus
 from app.money import money_str, rate_str
 from app.pyvisor_client import (
     DEFAULT_COMMAND_LIMIT,
@@ -2586,6 +2588,26 @@ class ApprovalTable:
     selection_ids: list[str] | None = None
 
 
+@dataclass(frozen=True)
+class WriteReview:
+    state: object
+    description: str
+    changes: ApprovalTable | None = None
+
+
+class StaleWriteReview(ValueError):
+    def __init__(self) -> None:
+        super().__init__("The reviewed state changed. Request fresh confirmation.")
+
+
+def _row_state(row: Any | None) -> tuple[object, ...]:
+    if row is None:
+        return ()
+    return tuple(
+        getattr(row, column.key) for column in inspect_model(row).mapper.column_attrs
+    )
+
+
 async def _run_write(
     ctx: RunContext[ChatDataRuntime],
     *,
@@ -2595,6 +2617,7 @@ async def _run_write(
     execute: Any,
     describe: Callable[[Any], Awaitable[str]] | None = None,
     describe_table: Callable[[Any], Awaitable[ApprovalTable | None]] | None = None,
+    review: Callable[[AsyncSession], Awaitable[WriteReview]] | None = None,
     apply_selection: Callable[[tuple[str, ...]], Awaitable[dict[str, object]]]
     | None = None,
 ) -> str:
@@ -2612,6 +2635,7 @@ async def _run_write(
     produces a structured :class:`ApprovalTable` (column headers + change rows)
     for the card; the emitted frame always carries a ``changes`` table, falling
     back to a single-column, single-row table holding the description.
+    A structured review must still match inside the write transaction.
     """
     runtime = ctx.deps
     display_args = _activity_args(tool, args)
@@ -2620,11 +2644,13 @@ async def _run_write(
         ctx, tool_name=tool, args=args, kind="write", safety_verdict=verdict.verdict
     )
 
-    async def refuse(reason: str) -> str:
+    async def refuse(reason: str, *, error_code: str | None = None) -> str:
         assessor = getattr(runtime.audit, "record_assessment", None)
         if assessor is not None:
             await assessor(call_id, safety_verdict=verdict.machine_reason)
-        await _record_outcome(runtime, call_id, "blocked", verdict.machine_reason)
+        await _record_outcome(
+            runtime, call_id, "blocked", error_code or verdict.machine_reason
+        )
         await runtime.emit(
             {
                 "type": "tool",
@@ -2688,23 +2714,46 @@ async def _run_write(
             )
         return result
 
-    changes: ApprovalTable = ApprovalTable(columns=["Change"], rows=[[description]])
+    fallback = description
+
+    async def display_review(session: AsyncSession) -> WriteReview:
+        detailed = await describe(session) if describe is not None else ""
+        table = await describe_table(session) if describe_table is not None else None
+        if table is not None and not (table.columns and table.rows):
+            table = None
+        return WriteReview(None, detailed or fallback, table)
+
+    if (
+        runtime.mcp
+        and review is None
+        and (describe is not None or describe_table is not None)
+    ):
+        review = display_review
+    reviewed: WriteReview | None = None
+    changes = ApprovalTable(columns=["Change"], rows=[[description]])
     try:
         async with runtime.session_factory() as session:
-            if describe is not None:
-                detailed = await describe(session)
-                if detailed:
-                    description = detailed
-            if describe_table is not None:
-                table = await describe_table(session)
-                if table is not None and table.columns and table.rows:
-                    changes = table
-                else:
-                    changes = ApprovalTable(columns=["Change"], rows=[[description]])
+            if review is not None:
+                connection = await session.connection()
+                await connection.exec_driver_sql("BEGIN")
+                reviewed = await review(session)
+                preview = reviewed
             else:
-                changes = ApprovalTable(columns=["Change"], rows=[[description]])
-    except Exception:  # noqa: BLE001
-        pass  # fall back to the static description and single-row table
+                preview = await display_review(session)
+            description = preview.description
+            changes = preview.changes or ApprovalTable(
+                columns=["Change"], rows=[[description]]
+            )
+    except Exception as exc:  # noqa: BLE001
+        if review is not None:
+            detail = (
+                str(exc) if isinstance(exc, LookupError) else "reload and try again"
+            )
+            return await refuse(
+                f"Could not review the exact change: {detail}",
+                error_code="write_review_unavailable",
+            )
+        # Other chat write previews can fall back to the static description.
 
     grant_id = runtime.approvals.new_grant_id()
     proposal = ApprovalProposal(
@@ -2797,10 +2846,27 @@ async def _run_write(
             else:
                 selection_audit = await apply_selection(decision_result.selection_ids)
         if decision == "approved":
+            atomic = runtime.mcp or review is not None
             try:
-                async with runtime.session_factory() as session:
+                async with runtime.approved_write_session(atomic=atomic) as session:
                     await runtime.lock_active_turn(session)
+                    if review is not None:
+                        try:
+                            current_review = await review(session)
+                        except LookupError as exc:
+                            raise StaleWriteReview() from exc
+                        if current_review != reviewed:
+                            raise StaleWriteReview()
                     result = await execute(session)
+                    if atomic:
+                        await runtime.audit.record_decision(
+                            call_id,
+                            human_decision="approval",
+                            executed=True,
+                            terminal_status="succeeded",
+                            approval_selection=selection_audit,
+                            session=session,
+                        )
             except ChatTurnAborted:
                 await runtime.audit.record_decision(
                     call_id,
@@ -2832,13 +2898,14 @@ async def _run_write(
                 )
                 runtime.unapplied_writes.append(f"{tool} failed")
                 return f"{tool} failed: {exc}"
-            await runtime.audit.record_decision(
-                call_id,
-                human_decision="approval",
-                executed=True,
-                terminal_status="succeeded",
-                approval_selection=selection_audit,
-            )
+            if not atomic:
+                await runtime.audit.record_decision(
+                    call_id,
+                    human_decision="approval",
+                    executed=True,
+                    terminal_status="succeeded",
+                    approval_selection=selection_audit,
+                )
             outcome = {
                 "tool": tool,
                 "result": str(result),
@@ -3085,87 +3152,114 @@ async def update_ledger_entry(
     if clear_label:
         args["clear_label"] = True
 
-    async def execute(session: Any) -> str:
+    applied = {key: value for key, value in edits.items() if value is not None}
+    if clear_label:
+        applied["label_id"] = None
+
+    async def execute(session: AsyncSession) -> str:
         entry = await repo.get_ledger_entry(session, entry_id)
         if entry is None or entry.account_id != account_id:
             raise LookupError("entry not found")
-        applied = {k: v for k, v in edits.items() if v is not None}
-        if clear_label:
-            applied["label_id"] = None
-        updated = await services.update_ledger_entry(session, entry, applied)
+        effective = dict(applied)
+        if (
+            effective.keys() & {"amount", "date", "kind", "payee", "memo", "check_num"}
+            and await repo.get_transfer_for_entry(session, entry_id) is not None
+        ):
+            effective["kind"] = EntryKind.TRANSFER
+        updated = await services.update_ledger_entry(session, entry, effective)
         return (
             f"updated ledger entry {entry_id}: {updated.payee} {updated.amount} "
             f"on {updated.date.isoformat()}"
         )
 
-    async def describe(session: Any) -> str:
+    async def review(session: AsyncSession) -> WriteReview:
         entry = await repo.get_ledger_entry(session, entry_id)
         if entry is None or entry.account_id != account_id:
-            return f"Update ledger entry {entry_id} on account {account_id}"
-        changed: list[str] = []
-        if label_id is not None or clear_label:
-            before = await _classification_name(session, entry.label_id)
-            after = await _classification_name(
-                session, None if clear_label else label_id
+            raise LookupError("entry not found")
+        transfer = await repo.get_transfer_for_entry(session, entry_id)
+        legs = [entry]
+        if transfer is not None:
+            if kind not in (None, "transfer"):
+                raise LookupError("A linked transfer keeps its transfer kind")
+            entries = await repo.get_ledger_entries(
+                session, [transfer.from_entry_id, transfer.to_entry_id]
             )
-            changed.append(f"Label '{before}' → '{after}'")
-        if edits.get("payee") is not None:
-            changed.append(f"payee '{entry.payee}' → '{edits['payee']}'")
-        if edits.get("amount") is not None:
-            changed.append(f"amount {entry.amount} → {edits['amount']}")
-        if edits.get("memo") is not None:
-            changed.append(f"memo '{entry.memo}' → '{edits['memo']}'")
-        if edits.get("check_num") is not None:
-            changed.append(f"check #{entry.check_num} → #{edits['check_num']}")
-        if edits.get("kind") is not None:
-            changed.append(f"kind {entry.kind.value} → {edits['kind']}")
-        if edits.get("date") is not None:
-            changed.append(
-                f"date {entry.date.isoformat()} → {edits['date'].isoformat()}"
-            )
-        if changed:
-            return (
-                f"Update entry #{entry_id} '{entry.payee}' on account {account_id}: "
-                + "; ".join(changed)
-            )
-        return f"Update ledger entry {entry_id} on account {account_id}"
+            if len(entries) != 2:
+                raise LookupError("transfer is missing one of its legs")
+            legs = [entries[transfer.from_entry_id], entries[transfer.to_entry_id]]
+            if to_account_id is not None and legs[1].account_id != to_account_id:
+                raise LookupError(
+                    "A transfer edit keeps its existing destination account"
+                )
+        elif kind == "transfer" or to_account_id is not None:
+            raise LookupError("a transfer edit requires two linked ledger entries")
 
-    async def describe_table(session: Any) -> ApprovalTable | None:
-        entry = await repo.get_ledger_entry(session, entry_id)
-        if entry is None or entry.account_id != account_id:
-            return None
         rows: list[list[str]] = []
-        if label_id is not None or clear_label:
-            rows.append(
-                [
-                    "Label",
-                    await _classification_name(session, entry.label_id),
-                    await _classification_name(
-                        session, None if clear_label else label_id
-                    ),
-                ]
+        for leg in legs:
+            leg_rows: list[list[str]] = []
+            if "label_id" in applied and leg.id == entry_id:
+                leg_rows.append(
+                    [
+                        "Label",
+                        await _classification_name(session, leg.label_id),
+                        await _classification_name(session, applied["label_id"]),
+                    ]
+                )
+            effective_kind = EntryKind(kind) if kind and kind != "manual" else leg.kind
+            if transfer is None and kind is not None:
+                leg_rows.append(["kind", leg.kind.value, effective_kind.value])
+            if amount is not None:
+                parsed = services.parse_ledger_amount(amount)
+                if transfer is None:
+                    after = services.apply_kind_sign(effective_kind, parsed)
+                else:
+                    after = (
+                        -abs(parsed)
+                        if leg.id == transfer.from_entry_id
+                        else abs(parsed)
+                    )
+                leg_rows.append(["amount", str(leg.amount), str(after)])
+            for field, value in (("payee", payee), ("memo", memo), ("date", date)):
+                if value is not None:
+                    leg_rows.append([field, str(getattr(leg, field) or ""), str(value)])
+            if check_num is not None and leg.id == entry_id:
+                leg_rows.append(["check #", str(leg.check_num or ""), check_num])
+            if transfer is None:
+                rows.extend(leg_rows)
+                continue
+            account = await repo.get_account(session, leg.account_id)
+            leg_name = f"#{leg.id} on {account.name if account else leg.account_id}"
+            if leg_rows:
+                rows.extend([leg_name, *row] for row in leg_rows)
+            else:
+                rows.append(
+                    [leg_name, "Ledger entry", str(leg.amount), str(leg.amount)]
+                )
+
+        state = (
+            _row_state(transfer),
+            tuple(map(_row_state, legs)),
+            _row_state(await repo.get_override(session, entry_id)),
+        )
+        if transfer is not None:
+            return WriteReview(
+                state,
+                f"Update linked transfer entries #{transfer.from_entry_id} and #{transfer.to_entry_id}",
+                ApprovalTable(columns=["Entry", "Field", "Before", "After"], rows=rows),
             )
-        if edits.get("payee") is not None:
-            rows.append(["payee", str(entry.payee), str(edits["payee"])])
-        if edits.get("amount") is not None:
-            rows.append(["amount", str(entry.amount), str(edits["amount"])])
-        if edits.get("memo") is not None:
-            rows.append(["memo", str(entry.memo or ""), str(edits["memo"] or "")])
-        if edits.get("check_num") is not None:
-            rows.append(["check #", str(entry.check_num), str(edits["check_num"])])
-        if edits.get("kind") is not None:
-            rows.append(["kind", str(entry.kind.value), str(edits["kind"])])
-        if edits.get("date") is not None:
-            rows.append(
-                [
-                    "date",
-                    entry.date.isoformat(),
-                    edits["date"].isoformat(),
-                ]
-            )
-        if not rows:
-            return None
-        return ApprovalTable(columns=["Field", "Before", "After"], rows=rows)
+        changes = [f"{field} '{before}' → '{after}'" for field, before, after in rows]
+        description = (
+            f"Update entry #{entry_id} '{entry.payee}' on account {account_id}"
+        )
+        if changes:
+            description += ": " + "; ".join(changes)
+        return WriteReview(
+            state,
+            description,
+            ApprovalTable(columns=["Field", "Before", "After"], rows=rows)
+            if rows
+            else None,
+        )
 
     return await _run_write(
         ctx,
@@ -3173,8 +3267,7 @@ async def update_ledger_entry(
         args=args,
         description=f"Update ledger entry {entry_id} on account {account_id}",
         execute=execute,
-        describe=describe,
-        describe_table=describe_table,
+        review=review,
     )
 
 
@@ -3192,11 +3285,174 @@ async def delete_ledger_entry(
         await services.delete_ledger_entry(session, entry)
         return f"deleted ledger entry {entry_id}"
 
-    async def describe(session: Any) -> str:
+    async def review(session: AsyncSession) -> WriteReview:
         entry = await repo.get_ledger_entry(session, entry_id)
         if entry is None or entry.account_id != account_id:
-            return f"Delete ledger entry {entry_id} on account {account_id}"
-        return f"Delete entry #{entry_id} '{entry.payee}' ({entry.amount} on {entry.date.isoformat()})"
+            raise LookupError("entry not found")
+        entries = await services.ledger_deletion_entries(session, entry)
+        transfer = await repo.get_transfer_for_entry(session, entry.id)
+        state: list[object] = [_row_state(transfer)]
+        rows: list[list[str]] = []
+        reopened: set[int] = set()
+        removed: set[int] = set()
+        for leg in entries:
+            account = await repo.get_account(session, leg.account_id)
+            details = f"{leg.payee}, {_fmt_money(leg.amount)}"
+            if leg.memo:
+                details += f", memo {leg.memo}"
+            rows.append(
+                [
+                    "Delete ledger entry",
+                    f"#{leg.id} on {account.name if account else leg.account_id}",
+                    leg.date.isoformat(),
+                    details,
+                ]
+            )
+            occurrence_links, entry_links = await repo.list_ledger_reconciliation_links(
+                session, leg.id
+            )
+            pointers = await repo.list_occurrences_entered_from(session, leg.id)
+            state.extend(
+                [
+                    _row_state(leg),
+                    tuple(map(_row_state, occurrence_links)),
+                    tuple(map(_row_state, entry_links)),
+                    tuple(map(_row_state, pointers)),
+                ]
+            )
+            for link in entry_links:
+                rows.append(
+                    [
+                        "Remove import match",
+                        f"#{link.id}",
+                        "",
+                        f"Ledger entries #{link.imported_entry_id} and {link.manual_entry_id}",
+                    ]
+                )
+            for occurrence_link in occurrence_links:
+                rows.append(
+                    [
+                        f"Remove {occurrence_link.status.value} occurrence link",
+                        f"#{occurrence_link.id}",
+                        "",
+                        f"Occurrence #{occurrence_link.occurrence_id}",
+                    ]
+                )
+            accepted = await repo.get_current_reconciliation(session, leg.id)
+            if accepted is None or accepted[0].status != LinkStatus.ACCEPTED:
+                continue
+            _, occurrence, item, payee = accepted
+            later = await repo.list_occurrences_after(session, item.id, occurrence.seq)
+            affected = await repo.list_occurrence_links(
+                session, [occurrence.id, *(row.id for row in later)]
+            )
+            state.extend(
+                [
+                    _row_state(occurrence),
+                    _row_state(item),
+                    _row_state(payee),
+                    tuple(map(_row_state, later)),
+                    tuple(map(_row_state, affected)),
+                    (await repo.override_amounts(session, [item.id])).get(item.id, {}),
+                ]
+            )
+            for affected_entry_id in sorted(
+                {link.ledger_entry_id for link in affected}
+            ):
+                affected_entry = await repo.get_ledger_entry(session, affected_entry_id)
+                other_links = await repo.list_ledger_reconciliation_links(
+                    session, affected_entry_id
+                )
+                state.append(
+                    (
+                        _row_state(affected_entry),
+                        tuple(map(_row_state, other_links[0])),
+                        tuple(map(_row_state, other_links[1])),
+                    )
+                )
+            surviving = [row for row in later if row.id not in removed]
+            older = any(
+                row.status != OccurrenceStatus.PENDING and row.id not in reopened
+                for row in surviving
+            )
+            rows.append(
+                [
+                    "Mark occurrence skipped" if older else "Reopen occurrence",
+                    f"#{occurrence.id}, series #{item.id}",
+                    occurrence.due_date.isoformat(),
+                    payee.name if payee else "Transfer",
+                ]
+            )
+            if not older:
+                reopened.add(occurrence.id)
+                for successor in surviving:
+                    removed.add(successor.id)
+                    rows.append(
+                        [
+                            "Remove successor occurrence",
+                            f"#{successor.id}",
+                            successor.due_date.isoformat(),
+                            f"Series #{item.id}",
+                        ]
+                    )
+                rows.append(
+                    [
+                        "Rewind series",
+                        f"#{item.id}",
+                        occurrence.due_date.isoformat(),
+                        "Restore one remaining occurrence"
+                        if item.remaining_count is not None
+                        else "",
+                    ]
+                )
+                if (
+                    occurrence.scheduled_amount is not None
+                    and occurrence.scheduled_amount != item.amount
+                ):
+                    rows.append(
+                        [
+                            "Restore amount override",
+                            f"Series #{item.id}",
+                            occurrence.due_date.isoformat(),
+                            _fmt_money(occurrence.scheduled_amount),
+                        ]
+                    )
+                for affected_link in affected:
+                    if (
+                        affected_link.occurrence_id in removed
+                        and affected_link.ledger_entry_id != leg.id
+                    ):
+                        rows.append(
+                            [
+                                f"Remove {affected_link.status.value} successor link",
+                                f"#{affected_link.id}",
+                                "",
+                                f"Occurrence #{affected_link.occurrence_id}, entry #{affected_link.ledger_entry_id}",
+                            ]
+                        )
+                rows.append(
+                    [
+                        "Recompute derived reconciliation proposals",
+                        f"Account #{item.account_id}",
+                        "",
+                        "Derived reconciliation proposals may change across this account. "
+                        "Accepted payments outside the reviewed changes are preserved.",
+                    ]
+                )
+        if transfer is not None:
+            rows.append(
+                [
+                    "Remove transfer link",
+                    f"#{transfer.id}",
+                    "",
+                    f"Ledger entries #{transfer.from_entry_id} and #{transfer.to_entry_id}",
+                ]
+            )
+        return WriteReview(
+            state,
+            f"Delete {len(entries)} ledger entr{'y' if len(entries) == 1 else 'ies'}",
+            ApprovalTable(columns=["Change", "Record", "Date", "Details"], rows=rows),
+        )
 
     return await _run_write(
         ctx,
@@ -3204,7 +3460,29 @@ async def delete_ledger_entry(
         args=args,
         description=f"Delete ledger entry {entry_id} on account {account_id}",
         execute=execute,
-        describe=describe,
+        review=review,
+    )
+
+
+async def _recurring_review_state(
+    session: AsyncSession, item_id: int
+) -> tuple[object, ...]:
+    pair = await repo.get_recurring_with_payee(session, item_id)
+    if pair is None:
+        raise LookupError("recurring item not found")
+    item, payee = pair
+    pending = await repo.list_pending_occurrences(session, item_id)
+    links = await repo.list_occurrence_links(session, [row.id for row in pending])
+    linked_entries = await repo.get_ledger_entries(
+        session, sorted({link.ledger_entry_id for link in links})
+    )
+    return (
+        _row_state(item),
+        _row_state(payee),
+        tuple(map(_row_state, pending)),
+        tuple(map(_row_state, links)),
+        tuple(_row_state(linked_entries[key]) for key in sorted(linked_entries)),
+        (await repo.override_amounts(session, [item_id])).get(item_id, {}),
     )
 
 
@@ -3464,14 +3742,24 @@ async def enter_recurring(
             f"entered {item.kind.value} occurrence for series {item_id} into the ledger"
         )
 
-    async def describe(session: Any) -> str:
+    async def review(session: AsyncSession) -> WriteReview:
+        state = await _recurring_review_state(session, item_id)
         item = await repo.get_recurring(session, item_id)
+        occurrence = await repo.get_pending_occurrence(session, item_id)
+        if item is None or occurrence is None:
+            raise LookupError("no pending occurrence to enter")
         destination = (
             f"; linked transfer to account {item.to_account_id}"
-            if item is not None and item.to_account_id is not None
+            if item.to_account_id is not None
             else ""
         )
-        return f"Enter series {item_id}: {amount} on {date.isoformat()} from account {account_id}{destination}"
+        payee = await repo.get_payee(session, payee_id)
+        return WriteReview(
+            (*state, _row_state(payee)),
+            f"Enter occurrence #{occurrence.id} of series {item_id}, due "
+            f"{occurrence.due_date.isoformat()}: {amount} on {date.isoformat()} "
+            f"from account {account_id}{destination}",
+        )
 
     return await _run_write(
         ctx,
@@ -3480,7 +3768,7 @@ async def enter_recurring(
         description=f"Enter the current occurrence of series {item_id} into the ledger "
         f"({amount} on {date.isoformat()}, account {account_id})",
         execute=execute,
-        describe=describe,
+        review=review,
     )
 
 
@@ -3503,6 +3791,7 @@ async def skip_recurring(
     beside the bill. It is display-only: no link is recorded.
     """
 
+    asof = clock.today()
     args: dict[str, Any] = {"item_id": item_id, "mode": mode}
     if matched_entry_id is not None:
         args["matched_entry_id"] = matched_entry_id
@@ -3511,7 +3800,7 @@ async def skip_recurring(
         item = await repo.get_recurring(session, item_id)
         if item is None:
             raise LookupError("recurring item not found")
-        await services.skip_recurring(session, item, mode, clock.today())
+        await services.skip_recurring(session, item, mode, asof)
         return f"skipped unrecorded occurrence(s) on series {item_id} (mode={mode})"
 
     async def describe(session: Any) -> str:
@@ -3520,17 +3809,24 @@ async def skip_recurring(
             return ""
         item, payee = pair
         name = payee.name if payee is not None else "Transfer"
-        dues = await services.preview_skip(session, item, mode, clock.today())
+        dues = await services.preview_skip(session, item, mode, asof)
+        catch_up = ""
+        if item.active and item.budget_only and item.remaining_count != 0:
+            pending = await repo.get_pending_occurrence(session, item_id)
+            if pending is not None and pending.due_date < asof:
+                catch_up = (
+                    f". Record elapsed Budget Only allowances before {asof.isoformat()}"
+                )
         if not dues:
-            return (
-                f"Skip {item.kind.value} '{name}' (series #{item_id}): nothing to skip"
-            )
+            return f"Skip {item.kind.value} '{name}' (series #{item_id}): nothing to skip{catch_up}"
         when = (
             dues[0].isoformat()
             if len(dues) == 1
             else f"{len(dues)} occurrences, {dues[0].isoformat()} to {dues[-1].isoformat()}"
         )
-        return f"Skip {item.kind.value} '{name}' (series #{item_id}) due {when}"
+        return (
+            f"Skip {item.kind.value} '{name}' (series #{item_id}) due {when}{catch_up}"
+        )
 
     async def describe_table(session: Any) -> ApprovalTable | None:
         pair = await repo.get_recurring_with_payee(session, item_id)
@@ -3540,7 +3836,7 @@ async def skip_recurring(
         name = payee.name if payee is not None else "Transfer"
         account = await repo.get_account(session, item.account_id)
         account_name = account.name if account is not None else f"#{item.account_id}"
-        dues = await services.preview_skip(session, item, mode, clock.today())
+        dues = await services.preview_skip(session, item, mode, asof)
         if not dues:
             return None
         amounts = (await repo.override_amounts(session, [item_id])).get(item_id, {})
@@ -3580,14 +3876,37 @@ async def skip_recurring(
             ],
         )
 
+    async def review(session: AsyncSession) -> WriteReview:
+        state = await _recurring_review_state(session, item_id)
+        entry = (
+            await repo.get_ledger_entry(session, matched_entry_id)
+            if matched_entry_id is not None
+            else None
+        )
+        links = (
+            await repo.list_ledger_reconciliation_links(session, entry.id)
+            if entry is not None
+            else ([], [])
+        )
+        return WriteReview(
+            (
+                *state,
+                clock.today(),
+                _row_state(entry),
+                tuple(map(_row_state, links[0])),
+                tuple(map(_row_state, links[1])),
+            ),
+            await describe(session),
+            await describe_table(session),
+        )
+
     return await _run_write(
         ctx,
         tool="skip_recurring",
         args=args,
         description=f"Skip the current occurrence of recurring series {item_id} (mode={mode})",
         execute=execute,
-        describe=describe,
-        describe_table=describe_table,
+        review=review,
     )
 
 

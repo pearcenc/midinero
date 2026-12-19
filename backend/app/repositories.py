@@ -2037,6 +2037,28 @@ async def list_occurrences_after(
     return list(result.scalars().all())
 
 
+async def list_ledger_reconciliation_links(
+    session: AsyncSession, entry_id: int
+) -> tuple[list[LedgerOccurrenceLink], list[LedgerEntryLink]]:
+    """Occurrence and import links that depend on this ledger entry."""
+    occurrence_links = await session.scalars(
+        select(LedgerOccurrenceLink)
+        .where(LedgerOccurrenceLink.ledger_entry_id == entry_id)
+        .order_by(LedgerOccurrenceLink.id)
+    )
+    entry_links = await session.scalars(
+        select(LedgerEntryLink)
+        .where(
+            or_(
+                LedgerEntryLink.imported_entry_id == entry_id,
+                LedgerEntryLink.manual_entry_id == entry_id,
+            )
+        )
+        .order_by(LedgerEntryLink.id)
+    )
+    return list(occurrence_links), list(entry_links)
+
+
 async def list_occurrence_links(
     session: AsyncSession, occurrence_ids: Sequence[int]
 ) -> list[LedgerOccurrenceLink]:

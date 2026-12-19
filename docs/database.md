@@ -343,7 +343,11 @@ session owns audit records.
 The local MCP sandbox uses `<database stem>-sandbox/mcp-<uuid>/`. Ordinary
 chat folders use `<database stem>-sandbox/<uuid>/`. MCP never mounts chat
 uploads. Read-only financial SQL and finance writes still use the existing
-connection and repository paths.
+connection and repository paths. The MCP tool runtime starts an explicit
+`BEGIN IMMEDIATE` after confirmation. Its bound service session uses savepoints,
+so only the outer commit makes the mutation and successful audit durable. The
+recurring enter, skip and ledger update and delete tools also compare the reviewed state
+under that write lock.
 
 ## The migration path
 

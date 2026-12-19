@@ -14,7 +14,9 @@ card: "emit approval_request\n-> Approve / Deny card with a changes table"
 mcp: "MCP client form elicitation\nconfirms the entire proposal"
 wait: "PendingApprovalBroker awaits the decision\n(chat indefinite; MCP two minutes)" { shape: diamond }
 
-approve: "execute the write, commit"
+recheck: "recheck the reviewed changes\nunder the write lock" { shape: diamond }
+stale: "review changed: require fresh confirmation" { shape: oval }
+approve: "execute the write, commit\nMCP outcome audit shares the transaction"
 audit_ok: "audit: executed=true, terminal_status=succeeded"
 emit_ok: "tool_result ok=true, approved=true, write_outcome" { shape: oval }
 
@@ -35,7 +37,9 @@ judge -> card: "chat"
 safety -> mcp: "MCP; no model judge"
 card -> wait
 mcp -> wait
-wait -> approve: "approved"
+wait -> recheck: "approved"
+recheck -> stale: "state changed"
+recheck -> approve: "review valid"
 wait -> audit_no: "denied, cancelled, unavailable or timeout"
 approve -> audit_ok
 audit_ok -> emit_ok

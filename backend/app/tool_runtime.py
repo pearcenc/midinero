@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -135,11 +136,12 @@ class AuditWriter:
         terminal_status: str | None = None,
         error_code: str | None = None,
         approval_selection: dict[str, object] | None = None,
+        session: AsyncSession | None = None,
     ) -> None:
-        """Update an audit row's human decision + executed flag."""
+        """Record the decision with the write transaction when one is supplied."""
         from app import repositories as repo
 
-        async with self._session_factory() as session:
+        if session is not None:
             await repo.update_chat_tool_call_decision(
                 session,
                 chat_tool_call_id,
@@ -149,7 +151,18 @@ class AuditWriter:
                 error_code=error_code,
                 approval_selection=approval_selection,
             )
-            await session.commit()
+            return
+        async with self._session_factory() as own_session:
+            await self.record_decision(
+                chat_tool_call_id,
+                human_decision=human_decision,
+                executed=executed,
+                terminal_status=terminal_status,
+                error_code=error_code,
+                approval_selection=approval_selection,
+                session=own_session,
+            )
+            await own_session.commit()
 
     async def record_outcome(
         self,
@@ -290,6 +303,27 @@ class ChatDataRuntime:
                 "user_cancelled", "This chat turn was cancelled before completion."
             )
         await self.outbox.put(dict(frame))
+
+    @asynccontextmanager
+    async def approved_write_session(
+        self, *, atomic: bool
+    ) -> AsyncIterator[AsyncSession]:
+        async with self.session_factory() as outer:
+            if not atomic:
+                yield outer
+                return
+            connection = await outer.connection()
+            # SQLite must hold a real write transaction before any savepoint.
+            # A service's commit releases its savepoint, not this transaction.
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            async with AsyncSession(
+                bind=connection,
+                join_transaction_mode="create_savepoint",
+                expire_on_commit=False,
+            ) as inner:
+                yield inner
+                await inner.commit()
+            await outer.commit()
 
     async def lock_active_turn(self, session: AsyncSession) -> None:
         """Lock the durable turn immediately before an approved write.

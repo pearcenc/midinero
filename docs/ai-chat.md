@@ -54,13 +54,23 @@ A proxy-asserted ReadOnly requester only receives read, report and sandbox tools
 The SDK binds a session to the effective tool permission on every HTTP request,
 including elicitation replies. The bearer has no effect on the browser role.
 
+Bearer and Origin checks run before the settings snapshot is loaded.
+
 A protected write still goes through deterministic safety and domain
 prevalidation and produces the structured approval proposal. MCP sends the
 proposal's description and changes, plus the submitted arguments, in a standard
 form elicitation request related to that tool call. The form accepts or declines
 the entire proposal, including every target in a label batch. It has no editable
 write parameters. Accept resolves the call's broker and allows the shared write
-handler to proceed. Decline, cancel, a malformed reply, or a two-minute timeout
+handler to proceed. Recurring enter and skip bind the pending occurrence IDs and
+reviewed state. Ledger edits preview both legs of a linked transfer, and deletion also
+shows reconciliation effects, including account-wide recomputation of derived
+proposals when a payment is reopened. MCP also rechecks available before/after
+previews for other tools, including label batches. These reviews are checked
+again in the write transaction. A change
+since review requires a new confirmation. MCP commits a successful write and
+its audit outcome in the same SQLite transaction. Decline, cancel, a malformed
+reply, or a two-minute timeout
 leaves the books untouched and records an audit outcome. A client without form
 elicitation gets an error explaining the requirement and keeps read access.
 Midinero relies on the trusted client's report of confirmation. The protocol

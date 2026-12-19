@@ -643,6 +643,6 @@ class RuntimeSettingsMiddleware:
         self.app = app
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http":
+        if scope["type"] == "http" and scope["path"] != "/mcp":
             await refresh()
         await self.app(scope, receive, send)

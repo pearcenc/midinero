@@ -7,6 +7,8 @@ import json
 import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -19,13 +21,13 @@ from pydantic_ai.toolsets import FunctionToolset
 from sqlalchemy import select
 from starlette.routing import Route
 
-from app import main, sandbox, settings_file
+from app import main, runtime_settings, sandbox, sandbox_hosts, services, settings_file
 from app import repositories as repo
 from app.agent_tools import register_data_tools
 from app.config import settings
 from app.db import SessionFactory
 from app.mcp_server import McpEndpoint, container_endpoint
-from app.models import ChatSession, ChatToolCall
+from app.models import ChatSession, ChatToolCall, EntryKind
 from app.sql_query import financial_query_available
 
 TOKEN = "disposable-test-token-for-midinero-mcp"
@@ -114,7 +116,17 @@ def test_container_opt_in_and_desktop_exclusion(
     assert container_endpoint(enabled) is None
 
 
-async def test_transport_requires_bearer_and_rejects_all_origins(endpoint: str) -> None:
+async def test_transport_requires_bearer_and_rejects_all_origins(
+    endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refreshed: list[None] = []
+    refresh = runtime_settings.refresh
+
+    async def tracked_refresh():
+        refreshed.append(None)
+        return await refresh()
+
+    monkeypatch.setattr(runtime_settings, "refresh", tracked_refresh)
     async with httpx.AsyncClient(base_url=endpoint, trust_env=False) as http:
         for method in ("POST", "GET", "DELETE"):
             assert (await http.request(method, "/mcp")).status_code == 401
@@ -128,7 +140,15 @@ async def test_transport_requires_bearer_and_rejects_all_origins(endpoint: str) 
                     method, "/mcp", headers={**AUTH, "Origin": origin}
                 )
                 assert response.status_code == 403
+        assert (
+            await http.get("/mcp", headers={**AUTH, "Mcp-Session-Id": "expired"})
+        ).status_code == 404
+        assert not refreshed
         assert (await http.get("/api/chat/sessions")).status_code == 200
+        assert len(refreshed) == 1
+    async with client(endpoint) as (mcp, _):
+        assert (await mcp.list_tools()).tools
+        assert len(refreshed) == 2
 
 
 async def test_disabled_transport_is_absent() -> None:
@@ -289,6 +309,12 @@ async def test_mcp_workspace_reports_and_upload_isolation(endpoint: str) -> None
         read = await mcp.call_tool("read_file", {"path": "example.txt"})
         assert read.structuredContent["content"] == "temporary"
         assert json.loads(payload(read)) == read.structuredContent
+        if sandbox_hosts.host_status(settings).available:
+            ran = await mcp.call_tool(
+                "run_python", {"code": "print(open('/workspace/example.txt').read())"}
+            )
+            assert not ran.isError, payload(ran)
+            assert ran.structuredContent["content"].strip() == "temporary"
         exported = await mcp.call_tool(
             "read_forecast", {"start": "2026-12-19", "end": "2026-12-20"}
         )
@@ -334,3 +360,317 @@ async def test_mcp_workspace_reports_and_upload_isolation(endpoint: str) -> None
             "exists": False,
         }
     assert sandbox.session_folder(settings, chat.uid).is_dir()
+    async with asyncio.timeout(3):
+        while sandbox.session_folder(settings, mcp_owner.uid, mcp=True).exists():
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("tool", ["enter_recurring", "skip_recurring"])
+async def test_recurring_approval_cannot_advance_a_different_occurrence(
+    endpoint: str, tool: str
+) -> None:
+    async with SessionFactory() as session:
+        account = await repo.create_account(
+            session,
+            name=f"MCP recurring race {tool}",
+            kind="checking",
+            institution_name=None,
+        )
+        payee = await repo.create_payee(session, f"MCP bill {tool}")
+        item = await services.create_recurring(
+            session,
+            kind="bill",
+            account_id=account.id,
+            payee_id=payee.id,
+            amount="10.00",
+            frequency="monthly",
+            next_date=date(2026, 12, 1),
+            remaining_count=4,
+            memo=None,
+        )
+        reviewed = await repo.get_pending_occurrence(session, item.id)
+        assert reviewed is not None
+    advanced_ids = []
+
+    async def elicit(_, params):
+        assert reviewed.due_date.isoformat() in params.message
+        async with SessionFactory() as session:
+            concurrent = await repo.get_recurring(session, item.id)
+            await services.skip_recurring(
+                session, concurrent, "earliest", date(2026, 12, 19)
+            )
+            advanced_ids.append(
+                (await repo.get_pending_occurrence(session, item.id)).id
+            )
+        return types.ElicitResult(action="accept")
+
+    if tool == "enter_recurring":
+        args = {
+            "item_id": item.id,
+            "account_id": account.id,
+            "amount": "10.00",
+            "payee_id": payee.id,
+            "date": "2026-12-01",
+        }
+    else:
+        args = {"item_id": item.id, "mode": "earliest"}
+    async with client(endpoint, elicit=elicit) as (mcp, _):
+        result = await mcp.call_tool(tool, args)
+        assert result.isError and "fresh confirmation" in payload(result)
+    async with SessionFactory() as session:
+        pending = await repo.get_pending_occurrence(session, item.id)
+        assert [pending.id] == advanced_ids
+        assert (await repo.get_recurring(session, item.id)).remaining_count == 3
+
+
+@pytest.mark.parametrize("change", ["other_leg", "recurring"])
+async def test_delete_reviews_transfer_and_linked_series_state(
+    endpoint: str, change: str
+) -> None:
+    async with SessionFactory() as session:
+        source = await repo.create_account(
+            session, name=f"MCP source {change}", kind="checking", institution_name=None
+        )
+        destination = await repo.create_account(
+            session,
+            name=f"MCP destination {change}",
+            kind="checking",
+            institution_name=None,
+        )
+        item = await services.create_recurring(
+            session,
+            kind="bill",
+            account_id=source.id,
+            to_account_id=destination.id,
+            amount="10.00",
+            frequency="monthly",
+            next_date=date(2026, 12, 1),
+            remaining_count=4,
+            memo=None,
+        )
+        original = await repo.get_pending_occurrence(session, item.id)
+        await services.enter_recurring(
+            session,
+            item,
+            account_id=source.id,
+            entry_date=date(2026, 12, 1),
+            amount="10.00",
+            memo=None,
+            check_num=None,
+        )
+        entry_id = original.ledger_entry_id
+        transfer = await repo.get_transfer_for_entry(session, entry_id)
+
+    async def elicit(_, params):
+        assert f"#{transfer.from_entry_id} on MCP source" in params.message
+        assert f"#{transfer.to_entry_id} on MCP destination" in params.message
+        assert "Reopen occurrence" in params.message
+        assert "Remove successor occurrence" in params.message
+        assert (
+            "Derived reconciliation proposals may change across this account"
+            in params.message
+        )
+        assert (
+            "Accepted payments outside the reviewed changes are preserved"
+            in params.message
+        )
+        async with SessionFactory() as session:
+            if change == "other_leg":
+                mate = await repo.get_ledger_entry(session, transfer.to_entry_id)
+                mate.memo = "Changed during review"
+                await session.commit()
+            else:
+                concurrent = await repo.get_recurring(session, item.id)
+                await services.enter_recurring(
+                    session,
+                    concurrent,
+                    account_id=source.id,
+                    entry_date=date(2027, 1, 1),
+                    amount="10.00",
+                    memo=None,
+                    check_num=None,
+                )
+        return types.ElicitResult(action="accept")
+
+    async with client(endpoint, elicit=elicit) as (mcp, _):
+        result = await mcp.call_tool(
+            "delete_ledger_entry", {"entry_id": entry_id, "account_id": source.id}
+        )
+        assert result.isError and "fresh confirmation" in payload(result)
+    async with SessionFactory() as session:
+        assert await repo.get_ledger_entry(session, transfer.from_entry_id) is not None
+        assert await repo.get_ledger_entry(session, transfer.to_entry_id) is not None
+
+
+async def test_write_rolls_back_if_success_audit_cannot_commit(
+    endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = repo.update_chat_tool_call_decision
+
+    async def fail_success(session, call_id, *, executed, **kwargs):
+        if executed:
+            # The service has called commit, but neither effect is visible yet.
+            async with SessionFactory() as observer:
+                assert (
+                    await repo.get_label_named(observer, "MCP audit rollback") is None
+                )
+            raise RuntimeError("synthetic audit failure")
+        await original(session, call_id, executed=executed, **kwargs)
+
+    async def accept(_, params):
+        return types.ElicitResult(action="accept")
+
+    monkeypatch.setattr(repo, "update_chat_tool_call_decision", fail_success)
+    async with client(endpoint, elicit=accept) as (mcp, _):
+        result = await mcp.call_tool("create_label", {"name": "MCP audit rollback"})
+        assert result.isError and "synthetic audit failure" in payload(result)
+    async with SessionFactory() as session:
+        assert await repo.get_label_named(session, "MCP audit rollback") is None
+        audit = await session.scalar(
+            select(ChatToolCall).where(ChatToolCall.tool_name == "create_label")
+        )
+        assert not audit.executed and audit.terminal_status == "failed"
+
+
+async def test_transfer_edit_reviews_both_legs_and_refuses_a_concurrent_change(
+    endpoint: str,
+) -> None:
+    async with SessionFactory() as session:
+        source = await repo.create_account(
+            session, name="MCP edit source", kind="checking", institution_name=None
+        )
+        destination = await repo.create_account(
+            session, name="MCP edit destination", kind="checking", institution_name=None
+        )
+        entry = await services.create_ledger_entry(
+            session,
+            source.id,
+            services.build_edit(date(2026, 12, 1), "10.00", "Transfer", None, None),
+            kind=EntryKind.TRANSFER,
+            to_account_id=destination.id,
+        )
+        transfer = await repo.get_transfer_for_entry(session, entry.id)
+    calls = []
+
+    async def elicit(_, params):
+        assert f"#{transfer.from_entry_id} on MCP edit source" in params.message
+        assert f"#{transfer.to_entry_id} on MCP edit destination" in params.message
+        assert '"-10.00", "-15.00"' in params.message
+        assert '"10.00", "15.00"' in params.message
+        if not calls:
+            async with SessionFactory() as session:
+                mate = await repo.get_ledger_entry(session, transfer.to_entry_id)
+                await services.update_ledger_entry(
+                    session, mate, {"memo": "Concurrent edit"}
+                )
+        calls.append(params.message)
+        return types.ElicitResult(action="accept")
+
+    args = {"entry_id": entry.id, "account_id": source.id, "amount": "15.00"}
+    async with client(endpoint, elicit=elicit) as (mcp, _):
+        stale = await mcp.call_tool("update_ledger_entry", args)
+        assert stale.isError and "fresh confirmation" in payload(stale)
+        async with SessionFactory() as session:
+            assert (
+                str((await repo.get_ledger_entry(session, entry.id)).amount) == "-10.00"
+            )
+            mate = await repo.get_ledger_entry(session, transfer.to_entry_id)
+            assert str(mate.amount) == "10.00"
+            assert mate.memo == "Concurrent edit"
+        accepted = await mcp.call_tool("update_ledger_entry", args)
+        assert not accepted.isError, payload(accepted)
+    assert len(calls) == 2
+    async with SessionFactory() as session:
+        assert str((await repo.get_ledger_entry(session, entry.id)).amount) == "-15.00"
+        mate = await repo.get_ledger_entry(session, transfer.to_entry_id)
+        assert str(mate.amount) == "15.00"
+        assert mate.memo == "Concurrent edit"
+
+
+async def test_batch_label_review_detects_an_edit_while_eliciting(
+    endpoint: str,
+) -> None:
+    async with SessionFactory() as session:
+        account = await repo.create_account(
+            session, name="MCP batch account", kind="checking", institution_name=None
+        )
+        approved = await repo.create_label(session, "MCP batch target")
+        concurrent = await repo.create_label(session, "MCP concurrent label")
+        entry = await services.create_ledger_entry(
+            session,
+            account.id,
+            services.build_edit(date(2026, 12, 1), "10.00", "Batch row", None, None),
+        )
+
+    async def elicit(_, params):
+        assert "MCP batch target" in params.message
+        assert "[none]" in params.message
+        async with SessionFactory() as session:
+            await repo.set_entry_label(session, entry.id, concurrent.id)
+            await session.commit()
+        return types.ElicitResult(action="accept")
+
+    async with client(endpoint, elicit=elicit) as (mcp, _):
+        result = await mcp.call_tool(
+            "set_labels_batch",
+            {"assignments": [{"label_id": approved.id, "entry_ids": [entry.id]}]},
+        )
+        assert result.isError and "fresh confirmation" in payload(result)
+    async with SessionFactory() as session:
+        assert (
+            await repo.get_ledger_entry(session, entry.id)
+        ).label_id == concurrent.id
+
+
+async def test_legacy_unpaired_transfer_can_edit_memo_and_label(endpoint: str) -> None:
+    async with SessionFactory() as session:
+        account = await repo.create_account(
+            session, name="MCP legacy account", kind="checking", institution_name=None
+        )
+        destination = await repo.create_account(
+            session,
+            name="MCP legacy destination",
+            kind="checking",
+            institution_name=None,
+        )
+        label = await repo.create_label(session, "MCP legacy label")
+        entry = await repo.create_ledger_entry(
+            session,
+            account_id=account.id,
+            entry_date=date(2026, 12, 1),
+            amount=Decimal("-10.00"),
+            payee="Legacy transfer",
+            memo="Original memo",
+            check_num=None,
+            kind=EntryKind.TRANSFER,
+        )
+        await session.commit()
+    prompts = []
+
+    async def elicit(_, params):
+        prompts.append(params.message)
+        assert "Original memo" in params.message
+        assert "Updated memo" in params.message
+        assert "MCP legacy label" in params.message
+        return types.ElicitResult(action="accept")
+
+    args = {"entry_id": entry.id, "account_id": account.id}
+    async with client(endpoint, elicit=elicit) as (mcp, _):
+        requires_pair = await mcp.call_tool(
+            "update_ledger_entry",
+            {**args, "kind": "transfer", "to_account_id": destination.id},
+        )
+        assert requires_pair.isError
+        assert "requires two linked ledger entries" in payload(requires_pair)
+        assert not prompts
+        result = await mcp.call_tool(
+            "update_ledger_entry",
+            {**args, "memo": "Updated memo", "label_id": label.id},
+        )
+        assert not result.isError, payload(result)
+    assert len(prompts) == 1
+    async with SessionFactory() as session:
+        updated = await repo.get_ledger_entry(session, entry.id)
+        assert updated.memo == "Updated memo" and updated.label_id == label.id
+        assert updated.kind == EntryKind.TRANSFER
+        assert await repo.get_transfer_for_entry(session, entry.id) is None

@@ -33,7 +33,7 @@ from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from app import repositories as repo
-from app import sandbox, settings_file
+from app import runtime_settings, sandbox, settings_file
 from app.agent_tools import (
     DATA_TOOL_ALLOWLIST,
     PROTECTED_WRITE_TOOL_NAMES,
@@ -205,6 +205,7 @@ class McpEndpoint:
         async def list_tools() -> list[types.Tool]:
             request = server.request_context.request
             assert request is not None
+            await runtime_settings.refresh()
             catalog, _ = await _catalog(
                 self._settings, write_tools=_writes_allowed(request)
             )
@@ -225,6 +226,7 @@ class McpEndpoint:
             assert request is not None
             state = context.lifespan_context
             async with state.call_lock:
+                await runtime_settings.refresh()
                 catalog, backend = await _catalog(
                     self._settings, write_tools=_writes_allowed(request)
                 )

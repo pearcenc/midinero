@@ -1529,7 +1529,7 @@ async def test_tool_missing_target_error_paths(client) -> None:
     assert "not found" in done["content"]
     assert not any(f["type"] == "approval_request" for f in frames)
 
-    # Execute-time failures (approved, then the missing target raises).
+    # Exact reviews with missing targets stop before the approval request.
     for tool, name, args in (
         (
             delete_ledger_entry,
@@ -1548,11 +1548,18 @@ async def test_tool_missing_target_error_paths(client) -> None:
             },
         ),
         (skip_recurring, "skip_recurring", {"item_id": 9999, "mode": "earliest"}),
-        (soft_delete_recurring, "soft_delete_recurring", {"item_id": 9999}),
     ):
-        events, _frames = await _drive(tool, name, args, 1, "approved")
+        events, frames = await _drive(tool, name, args, 1, "approved")
         done = [e for e in events if e["type"] == "done"][0]
-        assert "failed" in done["content"], (name, done["content"])
+        assert "not found" in done["content"], (name, done["content"])
+        assert not any(f["type"] == "approval_request" for f in frames)
+
+    events, frames = await _drive(
+        soft_delete_recurring, "soft_delete_recurring", {"item_id": 9999}, 1, "approved"
+    )
+    done = [e for e in events if e["type"] == "done"][0]
+    assert "failed" in done["content"]
+    assert any(f["type"] == "approval_request" for f in frames)
 
 
 async def test_timed_out_write_is_reported_unapplied_not_claimed(client) -> None:
