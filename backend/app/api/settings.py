@@ -39,6 +39,7 @@ same 403 the app-wide gate uses.
 from __future__ import annotations
 
 import asyncio
+import secrets
 import uuid
 from dataclasses import asdict
 from datetime import datetime
@@ -57,7 +58,7 @@ from fastapi import (
     Response,
     status,
 )
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.repositories as repo
@@ -79,7 +80,8 @@ from app.authz import READ_ONLY_REFUSAL, read_safe, request_identity
 from app.codex_profile import ResolvedProvider
 from app.config import settings
 from app.db import get_session
-from app.models import ApplicationSettings, GridLayout
+from app.mcp_server import McpEndpoint, container_available, token_verifier
+from app.models import ApplicationSettings, GridLayout, McpAccess
 from app.schemas import (
     AgentToolSettingsOut,
     AgentToolSettingsUpdate,
@@ -340,6 +342,82 @@ async def reset_grid_layout(
     await repo.delete_grid_layout(session, grid_id)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---- container MCP access (#0481) -------------------------------------------
+
+
+class McpStatusOut(BaseModel):
+    available: bool
+    configured: bool
+    generation: uuid.UUID | None
+
+
+class McpTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generation: uuid.UUID | None
+
+
+class McpTokenOut(McpStatusOut):
+    token: str = Field(repr=False)
+
+
+def _mcp_status(access: McpAccess | None, *, available: bool = True) -> McpStatusOut:
+    return McpStatusOut(
+        available=available,
+        configured=access is not None,
+        generation=access.generation if access is not None else None,
+    )
+
+
+@router.get("/mcp", response_model=McpStatusOut)
+@read_safe
+async def get_mcp_status(response: Response, session: SessionDep) -> McpStatusOut:
+    response.headers["Cache-Control"] = "no-store"
+    if not container_available(settings):
+        return _mcp_status(None, available=False)
+    return _mcp_status(await repo.get_mcp_access(session))
+
+
+async def _require_mcp_settings(request: Request) -> None:
+    if not container_available(settings):
+        raise HTTPException(status_code=404, detail="Container MCP is unavailable.")
+    # Require a non-safelisted browser header, including for otherwise valid JSON.
+    if request.headers.get("X-Midinero-Settings") != "1":
+        raise HTTPException(
+            status_code=403, detail="Use Midinero Settings to change MCP access."
+        )
+
+
+@router.post(
+    "/mcp/token",
+    response_model=McpTokenOut,
+    dependencies=[Depends(_require_mcp_settings)],
+)
+async def issue_mcp_token(
+    body: McpTokenRequest, request: Request, session: SessionDep, response: Response
+) -> McpTokenOut:
+    token = secrets.token_urlsafe(32)
+    generation = uuid.uuid4()
+    if not await repo.update_mcp_access(
+        session,
+        expected=body.generation,
+        generation=generation,
+        verifier=token_verifier(token),
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="MCP settings changed. Review the current settings and try again.",
+        )
+    await session.commit()
+    endpoint: McpEndpoint | None = getattr(request.app.state, "mcp_endpoint", None)
+    if endpoint is not None:
+        await endpoint.retire_generation(body.generation)
+    response.headers["Cache-Control"] = "no-store"
+    return McpTokenOut(
+        available=True, configured=True, generation=generation, token=token
+    )
 
 
 @router.get("/application", response_model=ApplicationSettingsOut)

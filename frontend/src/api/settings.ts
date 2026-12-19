@@ -103,3 +103,23 @@ export function getSystemConfiguration(): Promise<SystemConfiguration> {
 export function getMemories(limit: number, offset: number): Promise<MemoryPage> {
   return request(`/api/settings/memories?limit=${limit}&offset=${offset}`)
 }
+
+export interface McpStatus {
+  available: boolean
+  configured: boolean
+  generation: string | null
+}
+
+export function getMcpStatus(): Promise<McpStatus> {
+  return request<McpStatus>('/api/settings/mcp')
+}
+
+export function issueMcpToken(
+  generation: string | null,
+): Promise<McpStatus & { generation: string; token: string }> {
+  const init = jsonInit('POST', { generation })
+  return request('/api/settings/mcp/token', {
+    ...init,
+    headers: { ...init.headers, 'X-Midinero-Settings': '1' },
+  })
+}

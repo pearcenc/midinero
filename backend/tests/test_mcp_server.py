@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import socket
 from collections.abc import AsyncIterator
@@ -10,6 +11,7 @@ from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -25,6 +27,7 @@ from app import (
     backup,
     live_updates,
     main,
+    mcp_server,
     runtime_settings,
     sandbox,
     sandbox_hosts,
@@ -35,13 +38,25 @@ from app import repositories as repo
 from app.agent_tools import register_data_tools
 from app.config import settings
 from app.db import SessionFactory
-from app.mcp_server import McpEndpoint, container_endpoint
-from app.models import ChatSession, ChatToolCall, EntryKind
+from app.mcp_server import McpEndpoint, container_endpoint, token_verifier
+from app.models import ChatSession, ChatToolCall, EntryKind, McpAccess
 from app.serve import AppServer
 from app.sql_query import financial_query_available
 
-TOKEN = "disposable-test-token-for-midinero-mcp"
+TOKEN = "A" * 43
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
+ADMIN = {"X-Tailscale-User-LoginName": "synthetic-admin", "X-Midinero-Settings": "1"}
+MCP_SETTINGS = "/api/settings/mcp"
+INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {},
+        "clientInfo": {"name": "capacity-test", "version": "1"},
+    },
+}
 pytestmark = pytest.mark.integration
 
 
@@ -59,6 +74,7 @@ async def running_server(
             session,
             {
                 "labels",
+                "mcp_access",
                 "chat_sessions",
                 "chat_tool_calls",
                 "chat_report_revisions",
@@ -67,11 +83,20 @@ async def running_server(
         )
         await session.commit()
 
-    endpoint = McpEndpoint(settings, TOKEN.encode())
+    monkeypatch.setenv("MIDINERO_CONTAINER", "1")
+    monkeypatch.delenv("MIDINERO_DESKTOP", raising=False)
+    endpoint = McpEndpoint(settings)
     route = Route("/mcp", endpoint, methods=["GET", "POST", "DELETE"])
     monkeypatch.setattr(main, "mcp_endpoint", endpoint)
     monkeypatch.setattr(main.app.router, "routes", [route, *main.app.router.routes])
     monkeypatch.setattr(settings, "identity_anonymous_role", "ReadOnly")
+    monkeypatch.setattr(settings, "identity_roles", "synthetic-admin=Admin")
+    async with serve() as running:
+        yield running
+
+
+@asynccontextmanager
+async def serve():
     config = uvicorn.Config(main.app, log_level="error", ws="none", proxy_headers=False)
     server = AppServer(config)
     with socket.socket() as listener:
@@ -91,7 +116,15 @@ async def running_server(
 
 
 @pytest.fixture
-def endpoint(running_server: tuple[str, AppServer, asyncio.Task[None]]) -> str:
+async def endpoint(running_server: tuple[str, AppServer, asyncio.Task[None]]) -> str:
+    async with SessionFactory() as session:
+        assert await repo.update_mcp_access(
+            session,
+            expected=None,
+            generation=uuid4(),
+            verifier=token_verifier(TOKEN),
+        )
+        await session.commit()
     return running_server[0]
 
 
@@ -114,28 +147,312 @@ def payload(result: types.CallToolResult) -> str:
     return result.content[0].text
 
 
-def test_container_opt_in_and_desktop_exclusion(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_container_default_kill_switch_and_desktop_exclusion(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("MIDINERO_CONTAINER", raising=False)
     monkeypatch.delenv("MIDINERO_DESKTOP", raising=False)
-    assert container_endpoint(settings.model_copy(update={"mcp_enabled": True})) is None
+    monkeypatch.delenv("MIDINERO_MCP_ENABLED", raising=False)
+    base = type(settings)(_env_file=None)
+    assert base.mcp_enabled
+    assert container_endpoint(base) is None
     monkeypatch.setenv("MIDINERO_CONTAINER", "1")
-    assert (
-        container_endpoint(settings.model_copy(update={"mcp_enabled": False})) is None
-    )
-    enabled = settings.model_copy(update={"mcp_enabled": True})
-    with pytest.raises(RuntimeError, match="readable MIDINERO_MCP_TOKEN_FILE"):
-        container_endpoint(enabled)
-    token_file = tmp_path / "bearer"
-    token_file.write_text("short")
-    enabled.mcp_token_file = str(token_file)
-    with pytest.raises(RuntimeError, match="valid bearer token"):
-        container_endpoint(enabled)
-    token_file.write_text(TOKEN + "\n")
-    assert container_endpoint(enabled) is not None
+    assert container_endpoint(base) is not None
+    assert container_endpoint(base.model_copy(update={"mcp_enabled": False})) is None
     monkeypatch.setenv("MIDINERO_DESKTOP", "1")
-    assert container_endpoint(enabled) is None
+    assert container_endpoint(base) is None
+
+
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def issue(http: httpx.AsyncClient, generation: str | None) -> dict:
+    response = await http.post(
+        f"{MCP_SETTINGS}/token", json={"generation": generation}, headers=ADMIN
+    )
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    return response.json()
+
+
+async def test_settings_issue_rotate_and_authenticate_across_restart(
+    running_server,
+) -> None:
+    endpoint, server, task = running_server
+    async with httpx.AsyncClient(base_url=endpoint, trust_env=False) as http:
+        status = (await http.get(MCP_SETTINGS)).json()
+        assert status == {
+            "available": True,
+            "configured": False,
+            "generation": None,
+        }
+        assert (await http.get("/mcp", headers=AUTH)).status_code == 401
+        first = await issue(http, None)
+        assert first["configured"]
+        async with client(endpoint, headers=bearer(first["token"])) as (mcp, sid):
+            assert (await mcp.list_tools()).tools
+            old_session = sid()
+            second = await issue(http, first["generation"])
+            assert second["token"] != first["token"]
+            for method in ("GET", "POST", "DELETE"):
+                assert (
+                    await http.request(
+                        method,
+                        "/mcp",
+                        headers={
+                            **bearer(first["token"]),
+                            "Mcp-Session-Id": old_session,
+                        },
+                    )
+                ).status_code == 401
+                assert (
+                    await http.request(
+                        method,
+                        "/mcp",
+                        headers={
+                            **bearer(second["token"]),
+                            "Mcp-Session-Id": old_session,
+                        },
+                    )
+                ).status_code == 404
+        for path in (MCP_SETTINGS, "/api/settings/application", "/api/settings/system"):
+            response = await http.get(path)
+            assert response.status_code == 200
+            for credential in (first, second):
+                assert credential["token"] not in response.text
+                assert token_verifier(credential["token"]).hex() not in response.text
+    async with SessionFactory() as session:
+        rows = (await session.scalars(select(McpAccess))).all()
+        assert len(rows) == 1
+        assert rows[0].verifier == hashlib.sha256(second["token"].encode()).digest()
+        assert rows[0].generation.hex == second["generation"].replace("-", "")
+    server.should_exit = True
+    await asyncio.wait_for(asyncio.shield(task), 5)
+    async with (
+        serve() as (restarted, _, _),
+        client(restarted, headers=bearer(second["token"])) as (mcp, _),
+    ):
+        assert (await mcp.list_tools()).tools
+
+
+async def test_rotation_retires_full_generation_with_active_sse(running_server) -> None:
+    endpoint, _, _ = running_server
+    async with httpx.AsyncClient(base_url=endpoint, trust_env=False) as http:
+        first = await issue(http, None)
+        headers = {
+            **bearer(first["token"]),
+            "Accept": "application/json, text/event-stream",
+            "Mcp-Protocol-Version": "2025-11-25",
+        }
+        session_ids = []
+        for _ in range(16):
+            started = await http.post("/mcp", json=INITIALIZE, headers=headers)
+            assert started.status_code == 200
+            session_ids.append(started.headers["Mcp-Session-Id"])
+        assert (
+            await http.post("/mcp", json=INITIALIZE, headers=headers)
+        ).status_code == 503
+
+        async with http.stream(
+            "GET",
+            "/mcp",
+            headers={**headers, "Mcp-Session-Id": session_ids[0]},
+        ) as old_stream:
+            assert old_stream.status_code == 200
+            assert old_stream.headers["content-type"].startswith("text/event-stream")
+            second = await issue(http, first["generation"])
+            # The server closes the old stream without waiting for the client.
+            async with asyncio.timeout(4):
+                assert await old_stream.aread() == b""
+                async with client(endpoint, headers=bearer(second["token"])) as (
+                    mcp,
+                    _,
+                ):
+                    assert (await mcp.list_tools()).tools
+
+
+async def test_retirement_while_sdk_waits_for_request_body(running_server) -> None:
+    endpoint, _, _ = running_server
+    receiving = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def paused_app(scope, receive, send):
+        async def paused_receive():
+            receiving.set()
+            await resume.wait()
+            return await receive()
+
+        await main.app(scope, paused_receive, send)
+
+    async with (
+        httpx.AsyncClient(base_url=endpoint, trust_env=False) as http,
+        httpx.AsyncClient(
+            base_url="http://test", transport=httpx.ASGITransport(app=paused_app)
+        ) as paused,
+    ):
+        first = await issue(http, None)
+        auth = bearer(first["token"])
+        async with client(endpoint, headers=auth) as (_, sid):
+            waiting = asyncio.create_task(
+                paused.post(
+                    "/mcp",
+                    json={"jsonrpc": "2.0", "id": 10, "method": "tools/list"},
+                    headers={
+                        **auth,
+                        "Accept": "application/json, text/event-stream",
+                        "Mcp-Session-Id": sid(),
+                        "Mcp-Protocol-Version": "2025-11-25",
+                    },
+                )
+            )
+            try:
+                async with asyncio.timeout(4):
+                    await receiving.wait()
+                    second = await issue(http, first["generation"])
+                    async with client(endpoint, headers=bearer(second["token"])) as (
+                        mcp,
+                        _,
+                    ):
+                        assert (await mcp.list_tools()).tools
+            finally:
+                resume.set()
+            response = await asyncio.wait_for(waiting, timeout=4)
+            assert response.status_code == 404
+
+
+async def test_retirement_after_sdk_admits_initialization(
+    running_server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endpoint, _, _ = running_server
+    admitted = asyncio.Event()
+    resume = asyncio.Event()
+    stopped = asyncio.Event()
+    manager_type = mcp_server.StreamableHTTPSessionManager
+    old_manager = None
+    original_open = manager_type._serve_opening_request
+    original_run = manager_type.run
+
+    async def paused_open(manager, *args):
+        nonlocal old_manager
+        if old_manager is None:
+            old_manager = manager
+            admitted.set()
+            await resume.wait()
+        await original_open(manager, *args)
+
+    @asynccontextmanager
+    async def observed_run(manager):
+        async with original_run(manager):
+            yield
+        if manager is old_manager:
+            stopped.set()
+
+    # Pause at the SDK's post-admission await boundary, before it starts a task.
+    monkeypatch.setattr(manager_type, "_serve_opening_request", paused_open)
+    monkeypatch.setattr(manager_type, "run", observed_run)
+    async with httpx.AsyncClient(base_url=endpoint, trust_env=False) as http:
+        first = await issue(http, None)
+        pending = asyncio.create_task(
+            http.post(
+                "/mcp",
+                json=INITIALIZE,
+                headers={
+                    **bearer(first["token"]),
+                    "Accept": "application/json, text/event-stream",
+                },
+            )
+        )
+        try:
+            async with asyncio.timeout(4):
+                await admitted.wait()
+                second = await issue(http, first["generation"])
+                await stopped.wait()
+        finally:
+            resume.set()
+        assert (await asyncio.wait_for(pending, timeout=4)).status_code == 404
+        async with client(endpoint, headers=bearer(second["token"])) as (mcp, _):
+            assert (await mcp.list_tools()).tools
+
+
+async def test_admin_csrf_and_concurrent_issuance(running_server) -> None:
+    endpoint, _, _ = running_server
+    async with httpx.AsyncClient(base_url=endpoint, trust_env=False) as http:
+        url = f"{MCP_SETTINGS}/token"
+        for headers in (
+            {"X-Midinero-Settings": "1"},
+            {"X-Tailscale-User-LoginName": "synthetic-admin"},
+        ):
+            assert (
+                await http.post(url, json={"generation": None}, headers=headers)
+            ).status_code == 403
+        statuses = await asyncio.gather(
+            *[
+                http.post(url, json={"generation": None}, headers=ADMIN)
+                for _ in range(2)
+            ]
+        )
+        assert sorted(response.status_code for response in statuses) == [200, 409]
+        first = next(
+            response.json() for response in statuses if response.status_code == 200
+        )
+        statuses = await asyncio.gather(
+            *[
+                http.post(url, json={"generation": first["generation"]}, headers=ADMIN)
+                for _ in range(2)
+            ]
+        )
+        assert sorted(response.status_code for response in statuses) == [200, 409]
+        async with SessionFactory() as session:
+            rows = (await session.scalars(select(McpAccess))).all()
+            winner = next(
+                response.json() for response in statuses if response.status_code == 200
+            )
+            assert len(rows) == 1 and rows[0].verifier == token_verifier(
+                winner["token"]
+            )
+
+
+async def test_rotation_after_client_acceptance_blocks_pending_write(
+    running_server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    endpoint, _, _ = running_server
+    original = mcp_server._confirm
+
+    async def defer_retirement(self, replaced):
+        # Exercise the transaction check in the interval before transport teardown.
+        pass
+
+    monkeypatch.setattr(McpEndpoint, "retire_generation", defer_retirement)
+    async with httpx.AsyncClient(base_url=endpoint, trust_env=False) as http:
+        first = await issue(http, None)
+
+        async def rotate_after_approval(*args):
+            decision = await original(*args)
+            assert decision == "approved"
+            await issue(http, first["generation"])
+            return decision
+
+        async def accept(_, params):
+            assert params.mode == "form"
+            return types.ElicitResult(action="accept")
+
+        monkeypatch.setattr(mcp_server, "_confirm", rotate_after_approval)
+        async with client(endpoint, headers=bearer(first["token"]), elicit=accept) as (
+            mcp,
+            _,
+        ):
+            result = await mcp.call_tool(
+                "create_label", {"name": "MCP pending rotation"}
+            )
+            assert result.isError and "MCP access changed" in payload(result)
+    async with SessionFactory() as session:
+        assert await repo.get_label_named(session, "MCP pending rotation") is None
+        audit = await session.scalar(
+            select(ChatToolCall).where(ChatToolCall.tool_name == "create_label")
+        )
+        assert audit is not None and not audit.executed
 
 
 async def test_transport_requires_bearer_and_rejects_all_origins(
@@ -148,6 +465,14 @@ async def test_transport_requires_bearer_and_rejects_all_origins(
         refreshed.append(None)
         return await refresh()
 
+    lookups: list[None] = []
+    get_access = repo.get_mcp_access
+
+    async def tracked_lookup(session):
+        lookups.append(None)
+        return await get_access(session)
+
+    monkeypatch.setattr(repo, "get_mcp_access", tracked_lookup)
     monkeypatch.setattr(runtime_settings, "refresh", tracked_refresh)
     async with httpx.AsyncClient(base_url=endpoint, trust_env=False) as http:
         for method in ("POST", "GET", "DELETE"):
@@ -162,6 +487,9 @@ async def test_transport_requires_bearer_and_rejects_all_origins(
                     method, "/mcp", headers={**AUTH, "Origin": origin}
                 )
                 assert response.status_code == 403
+        assert not lookups
+        assert (await http.get("/mcp", headers=bearer("B" * 43))).status_code == 401
+        assert len(lookups) == 1
         assert (
             await http.get("/mcp", headers={**AUTH, "Mcp-Session-Id": "expired"})
         ).status_code == 404
@@ -173,11 +501,29 @@ async def test_transport_requires_bearer_and_rejects_all_origins(
         assert len(refreshed) == 2
 
 
-async def test_disabled_transport_is_absent() -> None:
+@pytest.mark.parametrize("mode", ["checkout", "desktop", "operator-disabled"])
+async def test_unavailable_settings_and_transport(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    monkeypatch.setenv("MIDINERO_CONTAINER", "0" if mode == "checkout" else "1")
+    monkeypatch.setenv("MIDINERO_DESKTOP", "1" if mode == "desktop" else "0")
+    monkeypatch.setattr(settings, "mcp_enabled", mode != "operator-disabled")
+    monkeypatch.setattr(settings, "identity_roles", "synthetic-admin=Admin")
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main.app), base_url="http://test"
     ) as http:
         assert (await http.post("/mcp", headers=AUTH)).status_code == 404
+        assert (await http.get(MCP_SETTINGS)).json() == {
+            "available": False,
+            "configured": False,
+            "generation": None,
+        }
+        assert (
+            await http.post(
+                f"{MCP_SETTINGS}/token", json={"generation": None}, headers=ADMIN
+            )
+        ).status_code == 404
 
 
 async def test_catalog_tracks_role_sql_and_effective_sandbox(

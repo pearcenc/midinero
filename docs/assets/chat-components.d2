@@ -24,7 +24,7 @@ service: "app/chat_service.py — orchestration" {
 }
 
 live: "app/live_updates.py — shared UI revision SSE"
-mcp: "app/mcp_server.py — container /mcp\nstateful SDK transport with bearer\nper-session workspace and audit owner"
+mcp: "app/mcp_server.py — container /mcp\none SDK manager per bearer generation; role-bound sessions\nper-session workspace and audit owner"
 
 agent: "app/agent.py\nbuild_agent\nno_forbidden_tools guard"
 
@@ -91,7 +91,7 @@ sbx.local -> sbx.hosts: "run_python: files + code"
 sbx.hosts -> sbx.worker
 tools.sql -> data.ro
 tools.reads -> data.app_db
-tools.writes -> data.app_db
+tools.writes -> data.app_db: "MCP rechecks generation under the write lock"
 service.activity -> data.app_db: "chat_messages.activity"
 service.run -> frontend.sse: "token / done / error / tool / approval_request /\ntool_result / subturn_*"
 frontend.sse -> frontend.store

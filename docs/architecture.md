@@ -1269,6 +1269,7 @@ is app-wide** (#0425):
 | `app/config.py` (environment) | connections, the authorization boundary, safety bounds — below | a running process must not rewrite them |
 | the database's `application_settings` row (**per file**) | `local_timezone`, `query_financial_data_enabled` | the date basis of these books; whether the agent may query these books |
 | the settings file (**app-wide**) | every other runtime setting, `help_dismissals`, `active_model_source`, `custom_model_sources`, `sandbox_backend`, `env_settings_adopted_at` | the machine, the provider and the person; opening a file must not point chat at another endpoint, change the port, or turn off the localhost token |
+| the database's `mcp_access` table (**per file**) | container MCP token verifier (#0481) | access belongs to the database served by the container |
 | the database's `grid_layouts` table (**per file**) | each data grid's column order, hidden columns and widths (#0437) | the one person-level exception: layouts travel with the books — below |
 
 **Grid layouts are per file (#0437).** How a grid's columns are arranged is
@@ -1611,12 +1612,30 @@ require a per-launch access token by default (#0389).
 
 ### Container MCP access (#0480)
 
-The image entrypoint marks the container launch. When `MIDINERO_MCP_ENABLED=1`,
-`app/main.py` mounts the exact `/mcp` path and starts the SDK session manager in
-the same uvicorn lifespan. `app/mcp_server.py` checks a separate bearer read at
-startup from `MIDINERO_MCP_TOKEN_FILE` and refuses any request carrying Origin.
-The credential lives outside app-wide settings, the database and configuration
-responses. The deployment perimeter still protects the regular API and SPA.
+The image entrypoint marks the container launch. `app/main.py` mounts the exact
+`/mcp` path and starts the SDK session manager in the same uvicorn lifespan.
+`MIDINERO_MCP_ENABLED=0` suppresses both the transport and the Settings controls.
+Desktop and checkout launches have neither surface.
+
+Container Admins manage access in **Settings → General** (#0481). The dedicated
+`/api/settings/mcp` status returns availability, token presence and an opaque
+generation ID. The ID lets concurrent Settings clients reject
+outdated actions and discard a replaced token after the ordinary database
+revision event. Issuance requires the Admin role and a custom request header
+that prevents cross-site forms from issuing a token. Issuance
+returns a 256-bit random token once with `Cache-Control: no-store`. SQLite
+keeps a SHA-256 verifier. The app-wide settings, system diagnostics, data
+exports and live revision events carry neither the token nor its verifier.
+
+The MCP transport refuses any request carrying Origin. It checks bearer syntax
+before looking up the verifier, and compares the verifier in constant time
+before handing the request to the SDK. The transport passes the generation and
+effective role as the SDK session subject. Rotation retires the previous SDK
+manager through its public lifespan and closes its streams. Admission reads
+the committed generation under one lock, so a request cannot reopen a
+superseded manager or inherit its session limit. After client confirmation, a
+write rechecks the generation under its SQLite write lock. The deployment
+perimeter still protects the regular API and SPA.
 The [operator setup](../README.md#container-mcp-server-0480) covers proxy and
 native-client configuration. [AI Chat](ai-chat.md#container-mcp-0480) covers the
 shared tool runtime and client confirmation.
