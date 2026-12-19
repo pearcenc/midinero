@@ -14,7 +14,7 @@ import {
 } from '@/api/ledger'
 import { bulkSetSearchLabel } from '@/api/ledgerSearch'
 import { useAccountsStore } from '@/stores/accounts'
-import { useDataSyncStore } from '@/stores/dataSync'
+import { useServerRefresh } from '@/stores/dataSync'
 import { useIdentityStore } from '@/stores/identity'
 import { useLabelsStore } from '@/stores/labels'
 import type { Account, LedgerEntry } from '@/api/types'
@@ -33,7 +33,6 @@ const store = useAccountsStore()
 // The account row comes from the shared store, so renames/balance changes made
 // anywhere else (and refreshed via store.load()) show up here automatically.
 const account = computed<Account | null>(() => store.byId(accountId()) ?? null)
-const dataSync = useDataSyncStore()
 // Ledger entries, their labels, and reconciliation are financial records: every
 // path that changes one is gated on `canWrite` (#0188). The handlers re-check
 // it so a keyboard or programmatic activation cannot reach a hidden control's
@@ -72,8 +71,12 @@ const reconcileEntry = ref<LedgerEntry | null>(null)
 
 // Load the most recent page and snap to the bottom (edits, account switches,
 // initial open). Never walks the whole history.
+let ledgerRead = 0
+const saving = ref(0)
 async function loadTail(options: { minLoadingMs?: number } = {}) {
   const { minLoadingMs = 0 } = options
+  const id = accountId()
+  const request = ++ledgerRead
   loading.value = true
   error.value = null
   const started = performance.now()
@@ -82,7 +85,9 @@ async function loadTail(options: { minLoadingMs?: number } = {}) {
     // this ledger reflects any server-side drift before rendering.
     await store.load()
     // No cursor -> the server returns the most recent PAGE_SIZE rows.
-    const page = await fetchLedger(accountId(), { limit: PAGE_SIZE })
+    if (request !== ledgerRead) return
+    const page = await fetchLedger(id, { limit: PAGE_SIZE })
+    if (request !== ledgerRead) return
     entries.value = page.entries
     selectedIds.value = new Set()
     prevCursor.value = page.prev_cursor
@@ -100,8 +105,31 @@ async function loadTail(options: { minLoadingMs?: number } = {}) {
     if (elapsed < minLoadingMs) {
       await new Promise((r) => setTimeout(r, minLoadingMs - elapsed))
     }
-    loading.value = false
+    if (request === ledgerRead) loading.value = false
   }
+}
+
+async function refreshLedger() {
+  const request = ++ledgerRead
+  const id = accountId()
+  const initialCursor = prevCursor.value
+  const desiredCount = Math.max(entries.value.length, PAGE_SIZE)
+  let page = await fetchLedger(id, { limit: Math.min(desiredCount, 200) })
+  const refreshed = [...page.entries]
+  while (
+    page.prev_cursor &&
+    refreshed.length < desiredCount &&
+    request === ledgerRead
+  ) {
+    page = await fetchLedger(id, {
+      before: page.prev_cursor,
+      limit: Math.min(desiredCount - refreshed.length, 200),
+    })
+    refreshed.unshift(...page.entries)
+  }
+  if (request !== ledgerRead || prevCursor.value !== initialCursor) return
+  entries.value = refreshed
+  prevCursor.value = page.prev_cursor
 }
 
 // Scroll up toward older rows -> fetch the batch strictly older than the
@@ -113,10 +141,12 @@ async function loadOlder() {
   loadingOlder.value = true
   error.value = null
   try {
+    const request = ledgerRead
     const page = await fetchLedger(accountId(), {
       before: prevCursor.value,
       limit: PAGE_SIZE,
     })
+    if (request !== ledgerRead) return
     entries.value = page.entries.concat(entries.value)
     prevCursor.value = page.prev_cursor
   } catch (err) {
@@ -165,6 +195,8 @@ async function confirmLabelChange(labelId: number | null): Promise<void> {
   const ids = new Set(singleEntry ? [singleEntry.id] : selectedIds.value)
   savingLabel.value = true
   error.value = null
+  saving.value++
+  ledgerRead++
   try {
     await bulkSetSearchLabel({ entry_ids: [...ids], label_id: labelId })
     const label = labelsStore.labels.find((l) => l.id === labelId) ?? null
@@ -179,6 +211,7 @@ async function confirmLabelChange(labelId: number | null): Promise<void> {
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
+    saving.value--
     savingLabel.value = false
   }
 }
@@ -194,6 +227,8 @@ async function onSubmit(payload: {
   to_account_id?: number | null
 }) {
   if (!identity.canWrite) return
+  saving.value++
+  ledgerRead++
   try {
     if (selectedEntry.value == null) {
       await createLedgerEntry(accountId(), {
@@ -207,18 +242,24 @@ async function onSubmit(payload: {
     await loadTail()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    saving.value--
   }
 }
 
 async function onDelete(entryId: number) {
   if (!identity.canWrite) return
   if (!window.confirm('Delete this transaction?')) return
+  saving.value++
+  ledgerRead++
   try {
     await deleteLedgerEntry(accountId(), entryId)
     selectedEntry.value = null
     await loadTail()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    saving.value--
   }
 }
 
@@ -233,11 +274,15 @@ function openReconcile(entry: LedgerEntry) {
 async function onAccept(entry: LedgerEntry) {
   if (!identity.canWrite) return
   error.value = null
+  saving.value++
+  ledgerRead++
   try {
     await acceptReconciliation(accountId(), entry.id)
     await loadTail()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    saving.value--
   }
 }
 
@@ -251,11 +296,15 @@ async function onUnmatch(entry: LedgerEntry) {
   )
     return
   error.value = null
+  saving.value++
+  ledgerRead++
   try {
     await unmatchReconciliation(accountId(), entry.id)
     await loadTail()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    saving.value--
   }
 }
 
@@ -264,22 +313,30 @@ async function onUnmatch(entry: LedgerEntry) {
 async function onManualAccept(entry: LedgerEntry) {
   if (!identity.canWrite) return
   error.value = null
+  saving.value++
+  ledgerRead++
   try {
     await acceptManualMatch(accountId(), entry.id)
     await loadTail()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    saving.value--
   }
 }
 
 async function onManualUnmatch(entry: LedgerEntry) {
   if (!identity.canWrite) return
   error.value = null
+  saving.value++
+  ledgerRead++
   try {
     await unmatchManualMatch(accountId(), entry.id)
     await loadTail()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    saving.value--
   }
 }
 
@@ -317,15 +374,15 @@ watch(
   },
 )
 
-// A chat write that touched ledger data while this screen is showing bumps the
-// `dataSync` ledgerRevision counter; re-fetch the newest page so the change
-// appears without user action (feature #0054). No `immediate`, so the initial
-// mount load (via `onMounted`) is not duplicated.
-watch(
-  () => dataSync.ledgerRevision,
-  () => {
-    void loadTail()
-  },
+useServerRefresh(
+  refreshLedger,
+  'database',
+  () =>
+    loading.value ||
+    loadingOlder.value ||
+    saving.value > 0 ||
+    showLabelModal.value ||
+    reconcileOpen.value,
 )
 
 // Exposed for unit tests to drive the paging deterministically.

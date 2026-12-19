@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDataSyncStore, useServerRefresh } from '@/stores/dataSync'
 import TitleBarActions from '@/components/TitleBarActions.vue'
 import { Search, X } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -152,24 +153,31 @@ function clearBudgetFilters() {
   void runSearch()
 }
 
+const sync = useDataSyncStore()
+let searchRead = 0
 async function runSearch(): Promise<void> {
+  const request = ++searchRead
+  const revision = sync.database
+  const submitted = { ...query.value }
   loading.value = true
   error.value = null
   try {
-    const page = await searchLedger(query.value)
+    const page = await searchLedger(submitted)
+    if (request !== searchRead) return
     searchStore.entries = page.entries
     searchStore.totalMatches = page.total_matches
     searchStore.totalSum = page.total_sum
     searchStore.prevCursor = page.prev_cursor
-    searchStore.submittedQuery = { ...query.value }
+    searchStore.submittedQuery = submitted
     searchStore.hasRun = true
+    searchStore.resultsRevision = revision
     resetSelection()
     await nextTick()
     if (resultsList.value) resultsList.value.scrollTop = resultsList.value.scrollHeight
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
-    loading.value = false
+    if (request === searchRead) loading.value = false
   }
 }
 
@@ -181,10 +189,12 @@ async function loadOlder(): Promise<void> {
   const previousScrollTop = list?.scrollTop ?? 0
   const previousScrollHeight = list?.scrollHeight ?? 0
   try {
+    const request = searchRead
     const page = await searchLedger({
       ...searchStore.submittedQuery!,
       before: prevCursor.value,
     })
+    if (request !== searchRead) return
     searchStore.entries = page.entries.concat(entries.value)
     searchStore.prevCursor = page.prev_cursor
     await nextTick()
@@ -205,6 +215,8 @@ function onResultsScroll(): void {
 }
 
 function clearFilters(): void {
+  searchRead++
+  loading.value = false
   searchStore.clear()
   resetSelection()
 }
@@ -242,6 +254,46 @@ async function openLabelModal(): Promise<void> {
   }
 }
 
+async function refreshResults(): Promise<void> {
+  const submitted = searchStore.submittedQuery
+  if (!submitted) return
+  const request = ++searchRead
+  const revision = sync.database
+  const desiredCount = entries.value.length
+  const initialCursor = prevCursor.value
+  let page = await searchLedger({
+    ...submitted,
+    limit: Math.min(Math.max(desiredCount, PAGE_SIZE), 200),
+  })
+  const { total_matches, total_sum } = page
+  const refreshed = [...page.entries]
+  while (
+    page.prev_cursor &&
+    refreshed.length < desiredCount &&
+    request === searchRead
+  ) {
+    page = await searchLedger({
+      ...submitted,
+      before: page.prev_cursor,
+      limit: Math.min(desiredCount - refreshed.length, 200),
+    })
+    refreshed.unshift(...page.entries)
+  }
+  if (request !== searchRead || prevCursor.value !== initialCursor) return
+  searchStore.totalMatches = total_matches
+  searchStore.totalSum = total_sum
+  searchStore.entries = refreshed
+  searchStore.resultsRevision = revision
+  searchStore.prevCursor = page.prev_cursor
+}
+
+useServerRefresh(
+  refreshResults,
+  'database',
+  () =>
+    loading.value || loadingOlder.value || showLabelModal.value || savingLabel.value,
+)
+
 async function confirmLabelChange(labelId: number | null): Promise<void> {
   if (!identity.canWrite) return
   savingLabel.value = true
@@ -255,20 +307,7 @@ async function confirmLabelChange(labelId: number | null): Promise<void> {
         }
       : { entry_ids: [...selectedIds.value] }
     await bulkSetSearchLabel({ ...selection, label_id: labelId })
-    const desiredCount = searchStore.entries.length
-    let page = await searchLedger(searchStore.submittedQuery ?? {})
-    searchStore.totalMatches = page.total_matches
-    searchStore.totalSum = page.total_sum
-    const refreshed = [...page.entries]
-    while (page.prev_cursor && refreshed.length < desiredCount) {
-      page = await searchLedger({
-        ...searchStore.submittedQuery,
-        before: page.prev_cursor,
-      })
-      refreshed.unshift(...page.entries)
-    }
-    searchStore.entries = refreshed
-    searchStore.prevCursor = page.prev_cursor
+    await refreshResults()
     showLabelModal.value = false
     resetSelection()
   } catch (err) {
@@ -297,11 +336,14 @@ onMounted(async () => {
     await runSearch()
     return
   }
+  if (searchStore.resultsRevision !== sync.database && !loading.value)
+    await refreshResults().catch(() => undefined)
   await nextTick()
   if (resultsList.value) resultsList.value.scrollTop = searchStore.scrollTop
 })
 
 onBeforeUnmount(() => {
+  searchRead++
   searchStore.scrollTop = resultsList.value?.scrollTop ?? 0
 })
 </script>

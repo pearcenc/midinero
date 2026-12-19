@@ -26,6 +26,7 @@ import type { RecurringSkipMode } from '@/api/recurring'
 import { useAccountsStore } from '@/stores/accounts'
 import { SKIP_TOOLTIP } from '@/utils/workflowHelp'
 import { formatMoney, parseAmount } from '@/utils/money'
+import { useServerRefresh } from '@/stores/dataSync'
 import TitleBarActions from '@/components/TitleBarActions.vue'
 import WorkflowHelp from '@/components/WorkflowHelp.vue'
 import LabelPill from '@/components/LabelPill.vue'
@@ -243,6 +244,8 @@ function isOverdue(row: RecurringGridRow): boolean {
 function bankAccounts() {
   return accountsStore.accounts.filter((a) => a.kind !== 'credit')
 }
+
+useServerRefresh(() => store.load())
 
 async function refresh() {
   await Promise.all([store.load(), accountsStore.load()])

@@ -11,8 +11,8 @@ export const useWorkflowHelpStore = defineStore('workflowHelp', () => {
   const error = ref<string | null>(null)
   let pending: Promise<boolean> | null = null
 
-  async function load(): Promise<boolean> {
-    if (loaded.value) return true
+  async function load(force = false): Promise<boolean> {
+    if (loaded.value && !force) return true
     if (pending) return pending
     pending = (async () => {
       try {
@@ -35,6 +35,7 @@ export const useWorkflowHelpStore = defineStore('workflowHelp', () => {
     saving.value = true
     error.value = null
     try {
+      if (pending) await pending
       dismissed.value = (
         await request<Preferences>(
           `/api/settings/help/${topic}/dismiss`,

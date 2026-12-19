@@ -15,6 +15,7 @@ import { useRouter } from 'vue-router'
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 
+import { useServerRefresh } from '@/stores/dataSync'
 import { useChatStore } from '@/stores/chat'
 import { deleteUpload, uploadFiles } from '@/api/chat'
 import type { ApprovalRequestEvent } from '@/api/chat'
@@ -25,6 +26,11 @@ import { renderChatContent, sanitizeChatUrl } from '@/utils/chatHtml'
 
 const store = useChatStore()
 const router = useRouter()
+useServerRefresh(
+  () => store.refreshMessages(),
+  'database',
+  () => !store.open || store.streaming,
+)
 const {
   messages,
   streaming,

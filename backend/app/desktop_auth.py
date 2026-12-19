@@ -58,7 +58,9 @@ class DesktopAuthMiddleware:
                 and len(supplied) == 1
                 and secrets.compare_digest(supplied[0], self.token)
             )
-            scope.setdefault("state", {})["desktop_client"] = desktop_client
+            state = scope.setdefault("state", {})
+            state["desktop_client"] = desktop_client
+            state["desktop_without_token"] = self.desktop and not desktop_client
             if (
                 self.desktop
                 and settings_file.values()["desktop_token_required"]

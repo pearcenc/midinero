@@ -141,6 +141,27 @@ def _token_dir() -> Path:
     return directory
 
 
+def credential_files_stamp() -> tuple[tuple[str, int, int, int], ...]:
+    """Detect credential file changes without opening credentials or creating folders."""
+    directory = appdir.application_directory() / "provider_tokens"
+    if directory.is_symlink():
+        return ()
+    stamps = []
+    try:
+        for path in directory.iterdir():
+            if _ID.fullmatch(path.name):
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    continue
+                stamps.append(
+                    (path.name, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+                )
+    except FileNotFoundError:
+        return ()
+    return tuple(sorted(stamps))
+
+
 def _token_path(endpoint_id: str) -> Path:
     if not _ID.fullmatch(endpoint_id):
         raise ValueError("invalid endpoint id")

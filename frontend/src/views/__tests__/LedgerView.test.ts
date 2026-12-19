@@ -289,19 +289,19 @@ describe('LedgerView', () => {
 
   it('does not load again on first render from the revision watcher (AC.6)', async () => {
     const pinia = createPinia()
-    const dataSync = useDataSyncStore()
-    const before = dataSync.ledgerRevision
+    const dataSync = useDataSyncStore(pinia)
+    const before = dataSync.database
     mount(LedgerView, {
       props: { id: '1' },
       global: { plugins: [pinia] },
     })
     await flushPromises()
-    expect(dataSync.ledgerRevision).toBe(before)
+    expect(dataSync.database).toBe(before)
     // Only the onMounted loadTail ran — the watcher must not double-fire.
     expect(vi.mocked(fetchLedger)).toHaveBeenCalledTimes(1)
   })
 
-  it('re-runs loadTail when dataSync.ledgerRevision bumps (AC.6)', async () => {
+  it('refreshes the visible ledger on a database revision (AC.6)', async () => {
     const pinia = createPinia()
     mount(LedgerView, {
       props: { id: '1' },
@@ -311,7 +311,7 @@ describe('LedgerView', () => {
     const callsAfterMount = vi.mocked(fetchLedger).mock.calls.length
 
     const dataSync = useDataSyncStore()
-    dataSync.ledgerRevision = dataSync.ledgerRevision + 1
+    dataSync.database = dataSync.database + 1
     await flushPromises()
 
     expect(vi.mocked(fetchLedger).mock.calls.length).toBeGreaterThan(callsAfterMount)

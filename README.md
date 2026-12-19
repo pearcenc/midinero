@@ -669,6 +669,11 @@ for roles, workspace lifetime and tool availability. See the
 [MCP Streamable HTTP specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 for transport requirements.
 
+Open Midinero tabs and windows refresh after a committed change from MCP, chat,
+the browser, an import or background work. Keep `/api/live-updates` on the
+ordinary browser/API perimeter and allow SSE responses to stream through its
+proxy. See the [live update contract](docs/architecture.md#live-updates-across-clients-0480).
+
 ## Roles, and where the perimeter is
 
 The browser API has **no user model**. Its ordinary container and checkout

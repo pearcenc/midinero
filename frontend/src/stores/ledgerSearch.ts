@@ -98,6 +98,7 @@ function loadPersistedFilters(): LedgerSearchFilters {
 
 export const useLedgerSearchStore = defineStore('ledgerSearch', () => {
   const filters = reactive(loadPersistedFilters())
+  const resultsRevision = ref(0)
   const submittedQuery = ref<LedgerSearchQuery | null>(null)
   const entries = ref<LedgerSearchEntry[]>([])
   const totalMatches = ref(0)
@@ -161,6 +162,7 @@ export const useLedgerSearchStore = defineStore('ledgerSearch', () => {
   return {
     filters,
     submittedQuery,
+    resultsRevision,
     entries,
     totalMatches,
     totalSum,

@@ -6,6 +6,7 @@ cfg: "MIDINERO_DATABASE_URL\nread by app/config.py; unset -> <app dir>/midinero.
 
 app: "backend app runtime" {
   engine: "app/db.py\nSQLAlchemy async engine + session factory\nconfigure_sqlite_engine applies, per connection:\nforeign_keys=ON, WAL, busy_timeout=5000,\nsynchronous=FULL, Unicode lower()"
+  observer: "app/live_updates.py\nOne pinned read connection, PRAGMA data_version\nplus local runtime snapshot (#0480)"
   repo: "app/repositories.py\nthe only layer that uses that session"
   migrate: "app/migrate.py (make migrate)\nalembic upgrade head, committed once"
   lock: "app/dbfile.py\n<file>.lock: one backend per file,\nheld by migrate and the lifespan;\nread-only check before opening (#0426)"
@@ -39,3 +40,6 @@ guard -> tests.e2e
 tests.backend -> app.engine: "MIDINERO_DATABASE_URL for the run"
 tests.e2e -> app.engine
 guard -> file.db: "REFUSES — never a test target" { style.stroke-dash: 4; style.stroke-width: 3 }
+
+app.observer -> app.engine: "pinned connection"
+app.observer -> settings: "local file metadata"

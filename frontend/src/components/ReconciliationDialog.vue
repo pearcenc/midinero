@@ -18,6 +18,7 @@
 import { computed, ref, watch } from 'vue'
 
 import { matchReconciliation, rejectReconciliation } from '@/api/ledger'
+import { useServerRefresh } from '@/stores/dataSync'
 import { listRecurring } from '@/api/recurring'
 import type { LedgerEntry, RecurringGridRow } from '@/api/types'
 import { formatMoney, parseAmount } from '@/utils/money'
@@ -73,6 +74,12 @@ watch(
     }
   },
   { immediate: true },
+)
+
+useServerRefresh(
+  loadItems,
+  'database',
+  () => !props.open || loading.value || saving.value,
 )
 
 function close() {

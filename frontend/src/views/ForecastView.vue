@@ -17,6 +17,7 @@ import SkipDialog from '@/components/SkipDialog.vue'
 import ForecastChart from '@/components/forecast/ForecastChart.vue'
 import ForecastGrid from '@/components/forecast/ForecastGrid.vue'
 import type { HidePayload } from '@/components/forecast/ForecastGrid.vue'
+import { useServerRefresh } from '@/stores/dataSync'
 import TitleBarActions from '@/components/TitleBarActions.vue'
 import WorkflowHelp from '@/components/WorkflowHelp.vue'
 import { getRecurring, skipRecurring } from '@/api/recurring'
@@ -43,11 +44,11 @@ const preset = ref<SpanPreset>('90')
 const fallback = forecastSpan('90', new Date())
 const customRange = ref<ForecastSpanRange>(fallback)
 
-async function reload(): Promise<void> {
+async function reload(passive = false): Promise<void> {
   error.value = null
   try {
     const range = forecastSpan(preset.value, new Date(), customRange.value)
-    await store.load(range.start, range.end)
+    await store.load(range.start, range.end, passive)
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   }
@@ -131,6 +132,11 @@ const skipTarget = ref<RecurringGridRow | null>(null)
 onMounted(() => {
   void reload()
 })
+useServerRefresh(
+  () => reload(true),
+  'database',
+  () => loading.value,
+)
 
 async function openSkip(itemId: number) {
   if (!identity.canWrite) return

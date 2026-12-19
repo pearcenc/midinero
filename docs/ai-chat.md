@@ -26,6 +26,10 @@ financial-data tools).
 
 ## Container MCP (#0480)
 
+Committed MCP mutations appear automatically in open Midinero UIs through
+the [live update feed](architecture.md#live-updates-across-clients-0480).
+Browser chat and MCP keep their own transports and session ownership.
+
 The opt-in container route `/mcp` uses the official Python MCP SDK's stateful
 Streamable HTTP transport for protocol revision `2025-11-25`. It calls the same
 allowlisted functions, with the same Pydantic AI parameter schemas and validators,
@@ -492,8 +496,8 @@ non-decimal or oversized amount; prevalidation runs the same
 `services.validate_occurrence_edits` the `PUT
 /api/recurring/{id}/occurrences` route uses (a date off the next 24, a third
 decimal place) before an approval is ever shown; the approval card is a
-Date / Before / After table; and the frontend's `dataSync` refreshes the
-recurring and forecast views after it. Like every write tool it is absent from
+Date / Before / After table. The [live update feed](architecture.md#live-updates-across-clients-0480)
+refreshes the recurring and forecast views after the commit. Like every write tool it is absent from
 the read-only build.
 
 **Skipping an occurrence (#0451).** `skip_recurring(item_id, mode)` marks the

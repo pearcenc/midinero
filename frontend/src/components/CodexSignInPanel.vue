@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 import { cancelCodexLogin, getCodexStatus, startCodexLogin } from '@/api/settings'
+import { useServerRefresh } from '@/stores/dataSync'
 import type { CodexLogin, CodexStatus } from '@/api/types'
 
 const emit = defineEmits<{ 'signed-in': [] }>()
@@ -9,6 +10,7 @@ const status = ref<CodexStatus | null>(null)
 const device = ref<CodexLogin | null>(null)
 const busy = ref(false)
 const error = ref<string | null>(null)
+let statusRead = 0
 let timer: ReturnType<typeof setInterval> | null = null
 
 const canSignIn = computed(
@@ -21,9 +23,11 @@ function stopPolling(): void {
 }
 
 async function refresh(): Promise<void> {
+  const request = ++statusRead
   try {
     const wasPending = status.value?.state === 'pending'
     const next = await getCodexStatus()
+    if (request !== statusRead) return
     status.value = next
     if (next.state === 'pending') {
       if (timer === null) timer = setInterval(() => void refresh(), 2000)
@@ -54,6 +58,7 @@ async function signIn(): Promise<void> {
 async function cancel(): Promise<void> {
   busy.value = true
   error.value = null
+  statusRead++
   stopPolling()
   device.value = null
   try {
@@ -66,6 +71,7 @@ async function cancel(): Promise<void> {
 }
 
 onMounted(() => void refresh())
+useServerRefresh(refresh, 'runtime', () => busy.value)
 onUnmounted(stopPolling)
 </script>
 

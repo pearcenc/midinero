@@ -230,6 +230,28 @@ including the count and sum over the whole filtered set, takes a few
 milliseconds. If the ledger grows by an order of magnitude, SQLite's FTS5 is the
 answer, not a trigram index.
 
+## Live change observation (#0480)
+
+`app/live_updates.py` holds one observer connection from the application engine
+for the lifetime of the backend. It samples SQLite's `PRAGMA main.data_version`
+about every 750 ms and compares values on that same connection. Each sample
+ends its transaction. The result covers committed writes from any other
+connection, including a background job or an import using a repository
+directly. Pure reads and rolled-back writes leave the revision unchanged. The
+observer establishes a fresh baseline and invalidates clients after connection
+loss. A new backend starts a new epoch after a database switch, restart or
+restore. Supported switches occur with the old backend stopped. Unexpected
+replacement of an open SQLite file ends the observer and requires a restart.
+
+A second snapshot checks app-wide settings file metadata, provider credential
+file metadata, the selected Codex profile and local model cache, Codex login
+and refresh status, and local sandbox availability. The automatic-backup
+directory is scanned only when its metadata changes. The local day also
+invalidates time-dependent data such as HELOC staleness, recurring items,
+forecast and budget. The observer publishes coarse counters only and keeps
+one current value for all subscribers. The event carries no record data,
+identity values, paths, credentials or tool arguments.
+
 ## Opening other files, and one backend per file (#0426)
 
 A desktop launch can serve any file. File › New… and File › Open…
@@ -312,8 +334,8 @@ owner-only, so two files with one name in different folders never share or
 prune each other's backups; a database that moves gets a new subfolder and the
 old one is left alone. A backup is named `<name> before <reason>
 YYYYMMDD-HHMMSS.db`, with `-2`, `-3`… when a name is taken. `GET /api/backups`
-tells the SPA whether backups are available and names the open database's
-newest one, and nothing else.
+supplies availability and the open database's newest backup name to
+Settings › System. The live feed invalidates that status when it changes.
 
 **Retention.** After a new automatic backup is written, all but the five newest
 with the same reason in that subfolder are deleted. A file whose lock is held

@@ -21,13 +21,23 @@ from pydantic_ai.toolsets import FunctionToolset
 from sqlalchemy import select
 from starlette.routing import Route
 
-from app import main, runtime_settings, sandbox, sandbox_hosts, services, settings_file
+from app import (
+    backup,
+    live_updates,
+    main,
+    runtime_settings,
+    sandbox,
+    sandbox_hosts,
+    services,
+    settings_file,
+)
 from app import repositories as repo
 from app.agent_tools import register_data_tools
 from app.config import settings
 from app.db import SessionFactory
 from app.mcp_server import McpEndpoint, container_endpoint
 from app.models import ChatSession, ChatToolCall, EntryKind
+from app.serve import AppServer
 from app.sql_query import financial_query_available
 
 TOKEN = "disposable-test-token-for-midinero-mcp"
@@ -36,7 +46,14 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def endpoint(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+async def running_server(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> AsyncIterator[tuple[str, AppServer, asyncio.Task[None]]]:
+    monkeypatch.setattr(live_updates, "POLL_SECONDS", 0.025)
+    monkeypatch.setattr(live_updates, "HEARTBEAT_SECONDS", 0.1)
+    monkeypatch.setenv("MIDINERO_APP_DIR", str(tmp_path))
+    monkeypatch.setattr(settings, "backup_dir", str(tmp_path / "backups"))
     async with SessionFactory() as session:
         await delete_tables(
             session,
@@ -56,7 +73,7 @@ async def endpoint(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     monkeypatch.setattr(main.app.router, "routes", [route, *main.app.router.routes])
     monkeypatch.setattr(settings, "identity_anonymous_role", "ReadOnly")
     config = uvicorn.Config(main.app, log_level="error", ws="none", proxy_headers=False)
-    server = uvicorn.Server(config)
+    server = AppServer(config)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         task = asyncio.create_task(server.serve(sockets=[listener]))
@@ -67,10 +84,15 @@ async def endpoint(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
                         task.result()
                         pytest.fail("Uvicorn exited during startup")
                     await asyncio.sleep(0.01)
-            yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+            yield f"http://127.0.0.1:{listener.getsockname()[1]}", server, task
         finally:
             server.should_exit = True
             await asyncio.wait_for(task, timeout=5)
+
+
+@pytest.fixture
+def endpoint(running_server: tuple[str, AppServer, asyncio.Task[None]]) -> str:
+    return running_server[0]
 
 
 @asynccontextmanager
@@ -674,3 +696,130 @@ async def test_legacy_unpaired_transfer_can_edit_memo_and_label(endpoint: str) -
         assert updated.memo == "Updated memo" and updated.label_id == label.id
         assert updated.kind == EntryKind.TRANSFER
         assert await repo.get_transfer_for_entry(session, entry.id) is None
+
+
+async def _revision(lines: AsyncIterator[str]) -> tuple[str, int, int]:
+    async with asyncio.timeout(4):
+        async for line in lines:
+            if line.startswith("data: "):
+                epoch, database, runtime = line[6:].split("/")
+                assert len(epoch) == 32
+                return epoch, int(database), int(runtime)
+    raise AssertionError("revision stream ended")
+
+
+async def _quiet_heartbeats(lines: AsyncIterator[str], count: int = 3) -> None:
+    async with asyncio.timeout(4):
+        async for line in lines:
+            assert not line.startswith("data: "), line
+            if line == ": keepalive":
+                count -= 1
+                if not count:
+                    return
+    raise AssertionError("revision stream ended")
+
+
+async def _has_live_label(browser: httpx.AsyncClient, name: str) -> bool:
+    labels = (await browser.get("/api/labels")).json()
+    return any(label["name"] == name for label in labels)
+
+
+async def test_live_updates_across_http_mcp_and_local_runtime(
+    endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "identity_anonymous_role", "Admin")
+
+    async with (
+        httpx.AsyncClient(base_url=endpoint, trust_env=False) as browser,
+        httpx.AsyncClient(base_url=endpoint, trust_env=False) as other,
+        browser.stream("GET", "/api/live-updates") as first,
+        other.stream("GET", "/api/live-updates") as second,
+    ):
+        assert first.status_code == second.status_code == 200
+        assert first.headers["content-type"].startswith("text/event-stream")
+        assert first.headers["cache-control"] == "no-store"
+        left, right = first.aiter_lines(), second.aiter_lines()
+        initial = await _revision(left)
+        assert await _revision(right) == initial
+
+        epoch, db, runtime = initial
+        created = await browser.post("/api/labels", json={"name": "Live browser"})
+        assert created.status_code == 201
+        db += 1
+        assert await _revision(left) == await _revision(right) == (epoch, db, runtime)
+
+        async with SessionFactory() as session:
+            await repo.create_label(session, "Live rolled back")
+            await session.rollback()
+        for path in (
+            "/api/settings/application",
+            "/api/settings/agent-tools",
+            "/api/settings/grid-layouts",
+            "/api/labels",
+        ):
+            assert (await browser.get(path)).status_code == 200
+        await _quiet_heartbeats(left)
+        await _quiet_heartbeats(right)
+
+        async with SessionFactory() as session:
+            await repo.create_label(session, "Live repository")
+            await session.commit()
+        db += 1
+        assert await _revision(left) == await _revision(right) == (epoch, db, runtime)
+
+        before_write = db
+
+        async def approve(_, params):
+            nonlocal before_write
+            assert params.mode == "form"
+            assert not await _has_live_label(other, "Live MCP")
+            _, before_write, _ = await _revision(left)
+            return types.ElicitResult(action="accept", content={})
+
+        async with client(endpoint, elicit=approve) as (mcp, _):
+            result = await mcp.call_tool("create_label", {"name": "Live MCP"})
+            assert not result.isError, payload(result)
+        observed = await _revision(left)
+        assert observed[0] == epoch and observed[1] > before_write
+        assert await _has_live_label(other, "Live MCP")
+        await first.aclose()
+        await second.aclose()
+        async with SessionFactory() as session:
+            await repo.create_label(session, "Live disconnected")
+            await session.commit()
+        # The next poll advertises the pending commit even when reconnect
+        # arrives before that poll has sampled SQLite.
+        async with other.stream(
+            "GET",
+            "/api/live-updates",
+            headers={"Last-Event-ID": "/".join(map(str, observed))},
+        ) as reconnected:
+            lines = reconnected.aiter_lines()
+            epoch, db, runtime = await _revision(lines)
+            if db == observed[1]:
+                epoch, db, runtime = await _revision(lines)
+            assert db > observed[1]
+            response = await browser.post("/api/settings/help/bills/dismiss")
+            assert response.json() == {"dismissed": ["bills"]}
+            runtime += 1
+            assert await _revision(lines) == (epoch, db, runtime)
+            copied = await backup.take_automatic_backup("pre-import")
+            assert copied.status == "ok"
+            runtime += 1
+            assert await _revision(lines) == (epoch, db, runtime)
+            assert (await other.get("/api/backups")).json()["latest"] == copied.name
+
+
+async def test_live_client_does_not_delay_server_shutdown(
+    running_server: tuple[str, AppServer, asyncio.Task[None]],
+) -> None:
+    endpoint, server, task = running_server
+    async with (
+        httpx.AsyncClient(base_url=endpoint, trust_env=False) as browser,
+        browser.stream("GET", "/api/live-updates") as response,
+    ):
+        lines = response.aiter_lines()
+        await _revision(lines)
+        server.should_exit = True
+        await asyncio.wait_for(asyncio.shield(task), 3)
+        assert [line async for line in lines if line] == []

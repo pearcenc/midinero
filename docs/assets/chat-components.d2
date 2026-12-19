@@ -23,6 +23,7 @@ service: "app/chat_service.py — orchestration" {
   activity: "render_activity / build_history"
 }
 
+live: "app/live_updates.py — shared UI revision SSE"
 mcp: "app/mcp_server.py — container /mcp\nstateful SDK transport with bearer\nper-session workspace and audit owner"
 
 agent: "app/agent.py\nbuild_agent\nno_forbidden_tools guard"
@@ -116,3 +117,6 @@ agent -> reports.tools: "data-enabled builds, including ReadOnly"
 frontend.store -> reports.viewer: "active-session report_updated"
 reports.viewer -> reports.route: "revision GET + render feedback POST"
 reports.viewer -> reports.runtime: "opaque frame + fresh message channel"
+
+data.app_db -> live: "SQLite commits"
+live -> frontend.store: "persisted chat/history + report refresh"

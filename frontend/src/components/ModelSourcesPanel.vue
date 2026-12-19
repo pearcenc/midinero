@@ -18,11 +18,15 @@ import type {
 } from '@/api/types'
 
 const props = defineProps<{ catalog?: ModelCatalog | null; sources: ModelSources }>()
-const emit = defineEmits<{ 'sources-changed': [sources: ModelSources] }>()
+const emit = defineEmits<{
+  'sources-changed': [sources: ModelSources]
+  'editing-changed': [blocked: boolean]
+}>()
 
 const editing = ref<string | null>(null)
 const draft = ref<ModelEndpointInput>(emptyDraft())
 const token = ref('')
+const baseline = ref(JSON.stringify(draft.value))
 const busy = ref(false)
 const error = ref<string | null>(null)
 
@@ -34,6 +38,12 @@ const editingEndpoint = computed(() =>
 )
 const catalogForEdit = computed(() =>
   editing.value && editing.value === props.sources.active_source ? props.catalog : null,
+)
+
+watch(
+  () =>
+    busy.value || token.value !== '' || JSON.stringify(draft.value) !== baseline.value,
+  (blocked) => emit('editing-changed', blocked),
 )
 
 function emptyDraft(): ModelEndpointInput {
@@ -54,6 +64,7 @@ function chooseEdit(id: string): void {
   editing.value = id || null
   const endpoint = props.sources.endpoints.find((item) => item.id === id)
   draft.value = endpoint ? copyEndpoint(endpoint) : emptyDraft()
+  baseline.value = JSON.stringify(draft.value)
   token.value = ''
   error.value = null
 }
@@ -77,6 +88,7 @@ async function save(): Promise<void> {
   try {
     if (editing.value) {
       emit('sources-changed', await updateModelEndpoint(editing.value, draft.value))
+      baseline.value = JSON.stringify(draft.value)
     } else {
       const created = await createModelEndpoint(draft.value)
       emit('sources-changed', await selectModelSource(created.id))
@@ -142,9 +154,21 @@ function setRoute(group: 'models' | 'efforts', value: string): void {
 }
 
 watch(
-  () => props.sources.active_source,
-  (source) => {
-    if (source !== 'codex') chooseEdit(source)
+  () => props.sources,
+  (sources, previous) => {
+    if (
+      sources.active_source !== previous?.active_source &&
+      sources.active_source !== 'codex'
+    ) {
+      chooseEdit(sources.active_source)
+    } else if (
+      editing.value &&
+      !busy.value &&
+      !token.value &&
+      JSON.stringify(draft.value) === baseline.value
+    ) {
+      chooseEdit(editing.value)
+    }
   },
   { immediate: true },
 )

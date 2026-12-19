@@ -25,7 +25,6 @@ import type {
   ChatUpload,
   SubTurn,
 } from '@/api/types'
-import { useDataSyncStore } from '@/stores/dataSync'
 
 /**
  * Single source of truth for the AI Chat slide-out panel + sidebar
@@ -36,9 +35,7 @@ import { useDataSyncStore } from '@/stores/dataSync'
  * `/chat/:id?` page). `send()` appends the user message locally, opens an empty
  * assistant bubble, and streams the reply into it as `token` events arrive —
  * then refreshes the session list so the derived title / search toggle / recent
- * ordering reflect the server. When a write tool completes (`tool_result {
- * kind: 'write', ok: true }`) it delegates to the `dataSync` store to refresh
- * any screen showing the touched data. The server remains authoritative.
+ * ordering reflect the server. Committed state is refreshed by the live feed.
  */
 export const useChatStore = defineStore('chat', () => {
   const reportRequested = ref<{ event: ReportUpdatedEvent; sequence: number } | null>(
@@ -65,15 +62,20 @@ export const useChatStore = defineStore('chat', () => {
   /** True while an Approve/Deny grant request is in flight (guards double-submit). */
   const approving = ref(false)
 
-  async function loadSessions(): Promise<void> {
-    loading.value = true
+  let sessionRead = 0
+  async function loadSessions(passive = false): Promise<void> {
+    const request = ++sessionRead
+    if (!passive) loading.value = true
     try {
-      sessions.value = await listSessions()
-      error.value = null
+      const loaded = await listSessions()
+      if (request !== sessionRead) return
+      sessions.value = loaded
+      if (!passive) error.value = null
     } catch (err) {
-      error.value = err instanceof Error ? err.message : String(err)
+      if (request === sessionRead && !passive)
+        error.value = err instanceof Error ? err.message : String(err)
     } finally {
-      loading.value = false
+      if (request === sessionRead) loading.value = false
     }
   }
 
@@ -138,14 +140,43 @@ export const useChatStore = defineStore('chat', () => {
     open.value = false
   }
 
+  let messageRead = 0
+
   async function selectSession(id: number): Promise<void> {
     activeSessionId.value = id
     error.value = null
+    await refreshMessages(false)
+  }
+
+  async function refreshMessages(passive = true): Promise<void> {
+    const id = activeSessionId.value
+    if (id == null || (passive && streaming.value)) return
+    const request = ++messageRead
+    const stale = () =>
+      request !== messageRead || activeSessionId.value !== id || streaming.value
     try {
-      messages.value = (await listMessages(id)).map(hydrateWorkTrail)
+      const loaded = (await listMessages(id)).map(hydrateWorkTrail)
+      if (stale()) return
+      const expanded = new Set(
+        messages.value.flatMap(
+          (message) =>
+            message.subTurns?.filter((item) => item.expanded).map((item) => item.id) ??
+            [],
+        ),
+      )
+      for (const message of loaded)
+        for (const item of message.subTurns ?? []) item.expanded = expanded.has(item.id)
+      messages.value = loaded
     } catch (err) {
-      messages.value = []
-      error.value = err instanceof Error ? err.message : String(err)
+      if (stale()) return
+      if (!passive) {
+        messages.value = []
+        error.value = err instanceof Error ? err.message : String(err)
+      } else if (err instanceof Error && err.message === 'chat session not found') {
+        // Keep the composer draft; this session can no longer accept it.
+        messages.value = []
+        error.value = 'This chat session is no longer available.'
+      }
     }
   }
 
@@ -217,6 +248,8 @@ export const useChatStore = defineStore('chat', () => {
     if (activeSessionId.value == null) return
     const id = activeSessionId.value
     await updateSession(id, { search_enabled: enabled })
+    sessionRead++
+    loading.value = false
     const session = sessions.value.find((s) => s.id === id)
     if (session) session.search_enabled = enabled
   }
@@ -226,6 +259,8 @@ export const useChatStore = defineStore('chat', () => {
     if (activeSessionId.value == null) return
     const id = activeSessionId.value
     await updateSession(id, { tools_enabled: enabled })
+    sessionRead++
+    loading.value = false
     const session = sessions.value.find((s) => s.id === id)
     if (session) session.tools_enabled = enabled
   }
@@ -282,6 +317,7 @@ export const useChatStore = defineStore('chat', () => {
         created_at: new Date().toISOString(),
       }) - 1
 
+    messageRead++
     streaming.value = true
     activeTurnId.value = null
     streamingElapsedSeconds.value = 0
@@ -362,12 +398,6 @@ export const useChatStore = defineStore('chat', () => {
                 pendingApprovals.value = pendingApprovals.value.filter(
                   (a) => a.grantId !== event.grantId,
                 )
-              }
-              // A completed write mutates app data — let the coordinator refresh
-              // any screen showing the touched domain (feature #0054). Reads
-              // (`kind === 'read'`) never trigger a refresh.
-              if (event.ok === true) {
-                void useDataSyncStore().handleWrite(event.tool)
               }
             }
           } else if (event.type === 'approval_request') {
@@ -451,6 +481,7 @@ export const useChatStore = defineStore('chat', () => {
     createNewSession,
     removeSession,
     selectSession,
+    refreshMessages,
     toggleChat,
     openChat,
     closeChat,

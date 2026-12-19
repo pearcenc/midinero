@@ -5,12 +5,44 @@ import { useRoute, useRouter } from 'vue-router'
 import AppSidebar from '@/components/AppSidebar.vue'
 import ChatPanel from '@/components/ChatPanel.vue'
 import { useAccountsStore } from '@/stores/accounts'
+import { useServerRefresh } from '@/stores/dataSync'
+import { useGridLayoutsStore } from '@/stores/gridLayouts'
+import { useIdentityStore } from '@/stores/identity'
+import { useLabelsStore } from '@/stores/labels'
+import { usePayeesStore } from '@/stores/payees'
+import { useWorkflowHelpStore } from '@/stores/workflowHelp'
 import { useChatStore } from '@/stores/chat'
 
 const store = useAccountsStore()
 const chatStore = useChatStore()
 const route = useRoute()
 const router = useRouter()
+const grids = useGridLayoutsStore()
+const identity = useIdentityStore()
+const labels = useLabelsStore()
+const payees = usePayeesStore()
+const help = useWorkflowHelpStore()
+useServerRefresh(() =>
+  Promise.allSettled([
+    store.load(),
+    ...(labels.loaded ? [labels.load()] : []),
+    ...(payees.loaded ? [payees.load()] : []),
+  ]),
+)
+useServerRefresh(
+  () => grids.load(),
+  'database',
+  () => grids.writing,
+)
+useServerRefresh(() => identity.load(), 'connection')
+useServerRefresh(() => chatStore.loadSessions(true), 'any')
+useServerRefresh(
+  () => {
+    if (help.loaded) return help.load(true)
+  },
+  'runtime',
+  () => help.saving,
+)
 watch(
   () => chatStore.reportRequested,
   (request) => {

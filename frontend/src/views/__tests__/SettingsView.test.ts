@@ -6,6 +6,7 @@ import type { AgentToolSettings, SettingDescriptor } from '@/api/types'
 import SettingsView from '@/views/SettingsView.vue'
 import { getMoneyImportStatus } from '@/api/importMoney'
 vi.mock('@/api/importMoney', () => ({ getMoneyImportStatus: vi.fn() }))
+import { useDataSyncStore } from '@/stores/dataSync'
 import { useIdentityStore } from '@/stores/identity'
 import { createLabel, deleteLabel, listLabels, updateLabelColor } from '@/api/recurring'
 import {
@@ -853,6 +854,34 @@ describe('SettingsView', () => {
     expect(updateApplicationSettings).toHaveBeenCalledWith({
       chat_reasoning_effort: '',
     })
+  })
+
+  it('keeps a runtime setting draft through a live read and reconciles its own save', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await openTab(wrapper, 'advanced')
+    const input = wrapper.get<HTMLInputElement>(
+      '[data-test="setting-input-chat_sse_heartbeat_seconds"]',
+    )
+    await input.setValue('30')
+    vi.mocked(getApplicationSettings).mockResolvedValue({
+      settings: [{ ...heartbeatSetting, value: '20' }],
+    })
+    useDataSyncStore().runtime++
+    useDataSyncStore().any++
+    await flushPromises()
+    expect(input.element.value).toBe('30')
+    expect(updateApplicationSettings).not.toHaveBeenCalled()
+
+    vi.mocked(updateApplicationSettings).mockResolvedValue({
+      settings: [{ ...heartbeatSetting, value: '30.0' }],
+    })
+    await input.trigger('blur')
+    await flushPromises()
+    expect(updateApplicationSettings).toHaveBeenCalledWith({
+      chat_sse_heartbeat_seconds: '30',
+    })
+    expect(input.element.value).toBe('30.0')
   })
 
   it('refuses to submit a value the server would reject', async () => {

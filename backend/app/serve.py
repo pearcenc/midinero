@@ -11,10 +11,12 @@ from the app-wide settings file; it does not open a listener (#0389, #0425).
 from __future__ import annotations
 
 import os
+import socket
 import sys
 from threading import Thread
 
 import uvicorn
+from fastapi import FastAPI
 
 from app.config import settings
 
@@ -31,24 +33,34 @@ def desktop_port() -> int:
     return int(settings_file.values()["desktop_port"])
 
 
+class AppServer(uvicorn.Server):
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        # Uvicorn drains responses before lifespan shutdown. End the revision
+        # feed here so a desktop database switch can release its SQLite lock.
+        application = self.config.app
+        if isinstance(application, FastAPI):
+            updates = getattr(application.state, "live_updates", None)
+            if updates is not None:
+                updates.close()
+        await super().shutdown(sockets)
+
+
 def main() -> None:
     """Serve the application on the configured host and port."""
     if sys.argv[1:] == ["--desktop-port"]:
         print(desktop_port())
         return
+    from app.main import app  # noqa: PLC0415
+
+    server = AppServer(uvicorn.Config(app, host=settings.host, port=settings.port))
     if os.environ.get("MIDINERO_DESKTOP_STOP_ON_STDIN_EOF") == "1":
-        server = uvicorn.Server(
-            uvicorn.Config("app.main:app", host=settings.host, port=settings.port)
-        )
 
         def stop_on_eof() -> None:
             sys.stdin.buffer.read()
             server.should_exit = True
 
         Thread(target=stop_on_eof, daemon=True).start()
-        server.run()
-        return
-    uvicorn.run("app.main:app", host=settings.host, port=settings.port)
+    server.run()
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised as a process

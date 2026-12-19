@@ -260,11 +260,50 @@ on a switch.
 with the page's `<title>` on every load, so the shell cancels
 `page-title-updated` and sets the title itself.
 
+### Live updates across clients (#0480)
+
+The app shell opens one same-origin `GET /api/live-updates` EventSource in each
+browser tab or Electron window. The read-safe route uses the ordinary API
+perimeter. Electron supplies its per-launch token through its existing request
+hook. The stream works whether container MCP is enabled or disabled. It sends a
+process epoch and two counters for database and runtime invalidation. A new
+connection receives the current revision. The client compares it with the last
+one it applied, so reconnect catches up without a replay log. A heartbeat keeps
+idle connections active. A 30-second lease rechecks request authorization and
+proxy identity and bounds shutdown if Uvicorn is launched directly. The
+`app.serve` launcher used by `make dev`, the container, and Electron ends the
+feed before Uvicorn drains responses. Electron can switch files or quit while
+the window is still open. Chat's response drain
+and the shell's stop, restore, and reload sequence keep their existing behavior.
+
+The Pinia `dataSync` store coordinates refreshes. Mounted consumers reuse their
+normal read APIs and stage work during an incompatible save or edit. A single
+pending refresh absorbs a burst while a read is in progress. The live feed also
+covers built-in chat writes, so a chat tool result only updates the chat UI.
+
+| Surface | Refreshed state |
+|---|---|
+| Sidebar and Accounts | Account names, balances, and terms. Focused opening-balance input keeps its draft. |
+| Ledger and Search | Loaded rows, totals, reconciliation, HELOC details, labels and payee choices. Search keeps its submitted query and separate draft filters. |
+| Bills, Forecast and Budget | Recurring rows and occurrence details, projections, actuals, label usage and visibility. Date ranges, sorting, selections and editor drafts are kept across refreshes. |
+| Imports | Available accounts and committed Money-import eligibility and summary. Uploads, passwords, reviewed previews and label choices belong to the current form. The commit endpoint revalidates the preview against the current database. |
+| Browser chat, history and reports | Session summaries, persisted messages and report metadata/revisions. Active chat tokens, approvals and unsent attachments stay with their current session. A report reloads its frame when the displayed revision changes and preserves explicitly selected historical revisions. |
+| Open-file and app-wide preferences | Grid layouts, runtime configuration, model sources and credential presence, Codex sign-in/refresh, help dismissals, diagnostics, and latest automatic backup status in Settings › System. Newest layout reads preserve grids with local writes underway. |
+| Identity | The identity endpoint is read on each stream connection. The proxy asserts identity on each request and the backend loads its role map at process startup. |
+
+The [database observer](database.md#live-change-observation-0480) covers
+commits from browser APIs, MCP, chat, imports and background services, plus
+local files and runtime status. Durable agent memories and audit rows participate
+in database revisions. Provider-origin model lists are revalidated
+while the Models tab is visible using the shared catalog cache. Startup
+environment changes take effect on restart. Pending backup or restore
+confirmation belongs to the Electron File menu. Local drafts, sandbox
+workspaces, runtime logs and chat token events have their own lifecycles.
+
 ### Backing up and restoring a database (#0452)
 
-The File menu has two more items after Open Recent. Both are desktop-only; the
-container and `make dev` have no backup UI, and an operator there copies the
-file with the SQLite online backup API. Every
+The File menu has two more desktop-only items after Open Recent. Operators
+of checkout and container runs copy the file with the SQLite online backup API. Every
 copy either item makes goes through `python -m app.backup` (described in
 [database.md](database.md#backups-0452)), never a file-system copy. Both items
 are disabled while a switch, a restore or a backup runs, and a switch waits

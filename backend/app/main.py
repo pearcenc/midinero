@@ -19,6 +19,7 @@ from app import (
     codex_login,
     codex_refresh,
     dbfile,
+    live_updates,
     model_sources,
     runtime_settings,
     sandbox_hosts,
@@ -98,7 +99,7 @@ async def _budget_only_loop() -> None:
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     # One backend per file (#0426): the lock is held from startup until exit,
     # however this process was launched, and a held lock stops it here.
     database = database_path(settings)
@@ -112,7 +113,15 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             await stack.enter_async_context(_serving())
             if mcp_endpoint is not None:
                 await stack.enter_async_context(mcp_endpoint.run())
-            yield
+            updates = live_updates.LiveUpdates(engine, database)
+            application.state.live_updates = updates
+            task = asyncio.create_task(updates.observe())
+            try:
+                await updates.ready.wait()
+                yield
+            finally:
+                updates.close()
+                await task
     finally:
         if lock is not None:
             lock.release()
@@ -206,6 +215,7 @@ app.include_router(import_money.router)
 app.include_router(imports.router)
 app.include_router(ledger.router)
 app.include_router(ledger_search.router)
+app.include_router(live_updates.router)
 app.include_router(payees.router)
 app.include_router(labels.router)
 app.include_router(recurring.router)

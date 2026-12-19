@@ -96,6 +96,7 @@ EXPECTED: dict[tuple[str, str], bool] = {
     ("GET", "/api/forecast"): True,
     ("GET", "/api/identity"): True,
     ("GET", "/api/backups"): True,
+    ("GET", "/api/live-updates"): True,
     ("GET", "/api/settings/agent-tools"): True,
     # Agent-tool settings are operational state, not a financial record.
     ("PATCH", "/api/settings/agent-tools"): True,

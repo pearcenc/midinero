@@ -18,6 +18,7 @@ routes: "route — app/api/*.py (HTTP only, no business logic)" {
 }
 
 main: "app/main.py\nrouter mounting, lifespan, /health (incl. agent_sql)"
+live: "app/live_updates.py — GET /api/live-updates\nOne observer; epoch and revision counters"
 mcp: "app/mcp_server.py — container /mcp\nStreamable HTTP, bearer and Origin checks\nclient form elicitation"
 desktop_auth: "app/desktop_auth.py\ndesktop-only per-launch token gate\nGeneral: token required (default), localhost port 0 (automatic)"
 
@@ -105,3 +106,9 @@ routes.r3 -> settings_row: "GET/PATCH /api/settings/*\n(per-file fields)"
 routes.r3 -> cfg.file: "GET/PATCH /api/settings/*\n(app-wide fields)"
 routes.r3 -> chat.atools
 pure -> repo: "NEVER imports (layering violation)" { style.stroke-dash: 4 }
+
+main -> live: "lifespan"
+desktop_auth -> live: "same-origin access"
+live -> dbmod: "pinned data_version observer"
+live -> cfg.file: "file metadata"
+live -> fe.stores: "shared revision SSE"

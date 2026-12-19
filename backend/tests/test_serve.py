@@ -55,14 +55,17 @@ def test_it_serves_the_configured_bind(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     captured: dict[str, Any] = {}
 
-    def fake_run(target: str, **kwargs: Any) -> None:
-        captured["target"] = target
-        captured.update(kwargs)
+    def fake_run(server: serve.AppServer) -> None:
+        captured.update(
+            target=server.config.app, host=server.config.host, port=server.config.port
+        )
 
-    monkeypatch.setattr(serve.uvicorn, "run", fake_run)
+    monkeypatch.setattr(serve.AppServer, "run", fake_run)
     monkeypatch.setattr(serve.settings, "host", "127.0.0.1")
     monkeypatch.setattr(serve.settings, "port", 8123)
 
     serve.main()
 
-    assert captured == {"target": "app.main:app", "host": "127.0.0.1", "port": 8123}
+    from app.main import app
+
+    assert captured == {"target": app, "host": "127.0.0.1", "port": 8123}

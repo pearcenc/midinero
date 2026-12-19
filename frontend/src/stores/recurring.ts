@@ -24,8 +24,13 @@ import type {
 export const useRecurringStore = defineStore('recurring', () => {
   const items = ref<RecurringGridRow[]>([])
 
+  let request = 0
+
   async function load(): Promise<void> {
-    items.value = await listRecurring()
+    const current = ++request
+    const rows = await listRecurring()
+    if (current !== request) return
+    items.value = rows
   }
 
   async function add(payload: RecurringPayload): Promise<RecurringGridRow> {

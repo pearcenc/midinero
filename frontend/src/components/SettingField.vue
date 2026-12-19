@@ -44,13 +44,13 @@ const draft = ref<string | number>(String(props.setting.value))
 const checked = ref<boolean>(props.setting.value === true)
 const localError = ref<string | null>(null)
 
-// The descriptor is replaced wholesale by every save's response — and by the
-// re-read after a *refused* save, which returns the same value it had before —
-// so the draft follows the descriptor's identity, not its value. Watching the
-// value alone would leave a rejected edit sitting in the box as if it had stuck.
+// Reconcile this field after its own save or refusal. A passive update can
+// update the baseline while the field has a draft.
 watch(
-  () => props.setting,
-  (setting) => {
+  () => [props.setting, props.saving] as const,
+  ([setting, saving], [previous, wasSaving]) => {
+    if (saving) return
+    if (!wasSaving && String(draft.value) !== String(previous.value)) return
     draft.value = String(setting.value)
     checked.value = setting.value === true
     localError.value = null

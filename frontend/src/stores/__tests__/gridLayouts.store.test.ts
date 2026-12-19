@@ -75,6 +75,41 @@ describe('grid layouts store', () => {
     expect(store.layouts.ledger?.hidden).toEqual(['memo'])
   })
 
+  it('preserves a reset and pending save across a passive read, and ignores older reads', async () => {
+    const replies: Array<(value: Awaited<ReturnType<typeof listGridLayouts>>) => void> =
+      []
+    vi.mocked(listGridLayouts).mockImplementation(
+      () => new Promise((resolve) => replies.push(resolve)),
+    )
+    let confirmSave!: (value: ReturnType<typeof saved>) => void
+    vi.mocked(saveGridLayout).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          confirmSave = resolve
+        }),
+    )
+    vi.mocked(deleteGridLayout).mockResolvedValue(undefined)
+    const store = useGridLayoutsStore()
+    const old = store.load()
+    const saving = store.save('ledger', { hidden: ['memo'] })
+    const passive = store.load()
+    await store.reset('forecast')
+    replies[1]({
+      layouts: {
+        ledger: saved({ hidden: ['check'] }),
+        forecast: saved({ hidden: ['date'] }),
+      },
+    })
+    await passive
+    expect(store.layouts.ledger?.hidden).toEqual(['memo'])
+    expect(store.layouts.forecast).toBeUndefined()
+    replies[0]({ layouts: { bills: saved({ hidden: ['amount'] }) } })
+    await old
+    expect(store.layouts.bills).toBeUndefined()
+    confirmSave(saved({ hidden: ['memo'] }))
+    await saving
+  })
+
   it('reset forgets the grid’s layout', async () => {
     vi.mocked(listGridLayouts).mockResolvedValue({
       layouts: { forecast: saved({ hidden: ['account'] }) },

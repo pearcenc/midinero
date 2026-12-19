@@ -12,8 +12,15 @@ import type { Payee } from '@/api/types'
 export const usePayeesStore = defineStore('payees', () => {
   const payees = ref<Payee[]>([])
 
+  let request = 0
+  const loaded = ref(false)
+
   async function load(): Promise<void> {
-    payees.value = await listPayees()
+    const current = ++request
+    const rows = await listPayees()
+    if (current !== request) return
+    payees.value = rows
+    loaded.value = true
   }
 
   async function ensure(name: string): Promise<Payee> {
@@ -28,5 +35,5 @@ export const usePayeesStore = defineStore('payees', () => {
     return created
   }
 
-  return { payees, load, ensure }
+  return { payees, loaded, load, ensure }
 })
