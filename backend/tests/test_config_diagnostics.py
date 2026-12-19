@@ -200,16 +200,10 @@ def test_every_setting_in_config_reaches_the_system_tab() -> None:
     field: a new entry in ``app/config.py`` fails here until it is either
     reported or deliberately named below.
     """
-    reported = {
-        r.name: r
-        for r in diag.environment_reports(
-            _settings(mcp_token_file="/private/mcp-token")
-        )
-    }
+    reported = {r.name: r for r in diag.environment_reports(_settings())}
     missing = sorted(set(Settings.model_fields) - reported.keys())
     assert missing == [], missing
-    assert reported["mcp_token_file"].value == diag.CONFIGURED
-    assert "/private/mcp-token" not in repr(reported["mcp_token_file"])
+    assert "mcp_token_file" not in reported
 
 
 def test_every_environment_report_is_marked_not_editable_and_explains_itself() -> None:

@@ -17,9 +17,11 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import repositories as repo
 from app import sandbox
 from app.chat_grant import ChatTurnAborted, PendingApprovalBroker
 from app.chat_uploads import UPLOADS
@@ -34,6 +36,10 @@ from app.sql_query import execute_financial_query
 Frame = dict[str, Any]
 # The sentinel that closes the outbox when ``run_agent_response`` completes.
 _OUTBOX_END: Frame = {"type": "_end"}
+
+
+class McpAccessChanged(RuntimeError):
+    """The client credential or access changed before an approved write."""
 
 
 class Outbox:
@@ -247,6 +253,7 @@ class ChatDataRuntime:
     # reads whichever sandbox is active (#0416). ``None`` with no database file.
     uploads_dir: Path | None = None
     mcp: bool = False
+    mcp_generation: UUID | None = None
     # Shorthand for a Pyvisor-shaped client (``run(session_id, command,
     # timeout)``) and its session id: when set, and ``sandbox`` is not,
     # ``__post_init__`` wraps them in an :class:`app.sandbox.PyvisorSandbox`.
@@ -316,6 +323,12 @@ class ChatDataRuntime:
             # SQLite must hold a real write transaction before any savepoint.
             # A service's commit releases its savepoint, not this transaction.
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            if self.mcp:
+                access = await repo.get_mcp_access(outer)
+                if access is None or access.generation != self.mcp_generation:
+                    raise McpAccessChanged(
+                        "MCP access changed. Reconnect and request a new confirmation."
+                    )
             async with AsyncSession(
                 bind=connection,
                 join_transaction_mode="create_savepoint",
@@ -356,6 +369,7 @@ def build_data_runtime(
     pyvisor_session_id_override: str | None = None,
     turn_id: int | None = None,
     mcp: bool = False,
+    mcp_generation: UUID | None = None,
 ) -> ChatDataRuntime:
     """Build the data-tool runtime for a chat turn or MCP call.
 
@@ -409,6 +423,7 @@ def build_data_runtime(
         sandbox_backend=backend,
         sandbox=local,
         mcp=mcp,
+        mcp_generation=mcp_generation,
         uploads_dir=folder / UPLOADS if folder is not None else None,
         # Pyvisor: ChatDataRuntime wraps the client in a PyvisorSandbox.
         compute_enabled=backend == "pyvisor",

@@ -71,12 +71,9 @@ container_id="$(docker run -d --read-only --tmpfs /tmp \
   -e MIDINERO_BIND_BEYOND_LOOPBACK=1 \
   -e MIDINERO_DATABASE_URL=sqlite+aiosqlite:////data/container.test.db \
   -e MIDINERO_SETTINGS_FILE=/data/settings.test.json \
-  -e MIDINERO_MCP_ENABLED=1 -e MIDINERO_MCP_TOKEN_FILE=/data/mcp-probe-token \
-  --entrypoint sh "$image" -ec '
-    umask 077
-    python -c "import secrets; print(secrets.token_urlsafe(32))" > /data/mcp-probe-token
-    exec /app/entrypoint.sh
-  ')"
+  -e MIDINERO_IDENTITY_ANONYMOUS_ROLE=ReadOnly \
+  -e MIDINERO_IDENTITY_ROLES=synthetic-admin=Admin \
+  "$image")"
 cleanup() {
   docker rm -f "$container_id" >/dev/null
 }
@@ -124,15 +121,27 @@ asyncio.run(main())
 PY
     docker exec -i "$container_id" python - <<'PY'
 import asyncio
-from pathlib import Path
-
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 
 async def main() -> None:
-    token = Path("/data/mcp-probe-token").read_text().strip()
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:8000", trust_env=False) as settings:
+        path = "/api/settings/mcp/token"
+        body = {"generation": None}
+        headers = {"X-Midinero-Settings": "1"}
+        assert (await settings.get("/api/settings/mcp")).json() == {
+            "available": True, "configured": False, "generation": None,
+        }
+        assert (await settings.post(path, json=body, headers=headers)).status_code == 403
+        assert (await settings.get("/mcp")).status_code == 401
+        issued = await settings.post(
+            path, json=body, headers={**headers, "X-Tailscale-User-LoginName": "synthetic-admin"}
+        )
+        assert issued.status_code == 200
+        assert issued.headers["Cache-Control"] == "no-store"
+        token = issued.json()["token"]
     async with (
         httpx.AsyncClient(headers={"Authorization": f"Bearer {token}"}, trust_env=False) as http,
         streamable_http_client("http://127.0.0.1:8000/mcp", http_client=http) as (read, write, _),

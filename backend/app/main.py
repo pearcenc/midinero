@@ -111,6 +111,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     try:
         async with AsyncExitStack() as stack:
             await stack.enter_async_context(_serving())
+            application.state.mcp_endpoint = mcp_endpoint
             if mcp_endpoint is not None:
                 await stack.enter_async_context(mcp_endpoint.run())
             updates = live_updates.LiveUpdates(engine, database)

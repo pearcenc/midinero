@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import (
     JSON,
@@ -64,6 +65,7 @@ from app.models import (
     LedgerOccurrenceLink,
     LinkSource,
     LinkStatus,
+    McpAccess,
     Memory,
     MoneyImportRecord,
     OccurrenceStatus,
@@ -2176,6 +2178,38 @@ async def get_recurring_with_payee(
 
 
 # ---- AI Chat (feature #0044) --------------------------------------------------
+
+
+async def get_mcp_access(session: AsyncSession) -> McpAccess | None:
+    return await session.get(McpAccess, 1)
+
+
+async def update_mcp_access(
+    session: AsyncSession,
+    *,
+    expected: UUID | None,
+    generation: UUID,
+    verifier: bytes,
+) -> bool:
+    """Apply a Settings change only to the generation the Admin saw."""
+    values = {"generation": generation, "verifier": verifier}
+    if expected is None:
+        statement = (
+            sqlite_insert(McpAccess)
+            .values(id=1, **values)
+            .on_conflict_do_nothing(index_elements=[McpAccess.id])
+            .returning(McpAccess.id)
+        )
+        return await session.scalar(statement) is not None
+    return (
+        await session.scalar(
+            update(McpAccess)
+            .where(McpAccess.id == 1, McpAccess.generation == expected)
+            .values(**values)
+            .returning(McpAccess.id)
+        )
+        is not None
+    )
 
 
 async def get_application_settings(session: AsyncSession) -> ApplicationSettings:

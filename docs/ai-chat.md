@@ -30,7 +30,7 @@ Committed MCP mutations appear automatically in open Midinero UIs through
 the [live update feed](architecture.md#live-updates-across-clients-0480).
 Browser chat and MCP keep their own transports and session ownership.
 
-The opt-in container route `/mcp` uses the official Python MCP SDK's stateful
+The container route `/mcp` uses the official Python MCP SDK's stateful
 Streamable HTTP transport for protocol revision `2025-11-25`. It calls the same
 allowlisted functions, with the same Pydantic AI parameter schemas and validators,
 repositories, safety gates, audits and sandbox as the chat agent. It reads the
@@ -42,8 +42,10 @@ Each MCP protocol session owns its reports, audit rows and sandbox workspace.
 A call can publish a forecast export and later calls in that session can analyze
 it. Reconnecting with a new MCP session starts an empty workspace. Pyodide
 files are removed on normal session teardown, including idle expiry, and Pyvisor
-uses its own `mcp-<uuid>` session lease. The server holds up to 16 sessions and
-expires idle sessions after 30 minutes. Tool audits and reviewed report revisions
+uses its own `mcp-<uuid>` session lease. The server holds up to 16 sessions per
+credential generation and expires idle sessions after 30 minutes. Rotation
+ends the old SDK manager's lifespan, which terminates its sessions and streams.
+The next authenticated request starts a fresh manager with all slots available. Tool audits and reviewed report revisions
 remain in the database. The [database guide](database.md) describes their ownership.
 
 The catalog omits `view_image` and `open_import`, which require browser chat
@@ -54,6 +56,10 @@ Their results report `not_rendered` because there is no browser render feedback.
 MCP has no access to ordinary chat messages, ordinary chat reports or uploads.
 
 A valid MCP bearer grants tools even if the browser's anonymous role is ReadOnly.
+The bearer is issued from container Settings (#0481). The SDK binds each
+session to the current credential generation and effective role. Rotation
+requires clients to initialize new sessions. A tool call waiting on its
+session's call lock rechecks the generation before entering the tool runtime.
 A proxy-asserted ReadOnly requester only receives read, report and sandbox tools.
 The SDK binds a session to the effective tool permission on every HTTP request,
 including elicitation replies. The bearer has no effect on the browser role.
@@ -72,7 +78,10 @@ shows reconciliation effects, including account-wide recomputation of derived
 proposals when a payment is reopened. MCP also rechecks available before/after
 previews for other tools, including label batches. These reviews are checked
 again in the write transaction. A change
-since review requires a new confirmation. MCP commits a successful write and
+since review requires a new confirmation. In the same locked transaction, MCP
+checks that the credential generation still matches the one that started the
+call. Rotation that commits first prevents the pending write.
+MCP commits a successful write and
 its audit outcome in the same SQLite transaction. Decline, cancel, a malformed
 reply, or a two-minute timeout
 leaves the books untouched and records an audit outcome. A client without form

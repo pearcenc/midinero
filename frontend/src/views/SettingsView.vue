@@ -31,6 +31,7 @@ import TitleBarActions from '@/components/TitleBarActions.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import SettingField from '@/components/SettingField.vue'
 import CodexSignInPanel from '@/components/CodexSignInPanel.vue'
+import McpSettingsPanel from '@/components/McpSettingsPanel.vue'
 import ModelSourcesPanel from '@/components/ModelSourcesPanel.vue'
 import { settingChoices } from '@/utils/modelChoices'
 import LabelPill from '@/components/LabelPill.vue'
@@ -557,7 +558,7 @@ async function confirmDelete() {
       </div>
 
       <section
-        v-if="activeTab === 'general'"
+        v-show="activeTab === 'general'"
         id="settings-panel-general"
         class="mn-card"
         role="tabpanel"
@@ -576,6 +577,7 @@ async function confirmDelete() {
             @save="saveSetting"
           />
         </div>
+        <McpSettingsPanel v-if="identity.canWrite" />
       </section>
 
       <section

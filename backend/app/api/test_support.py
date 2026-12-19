@@ -16,6 +16,7 @@ router = APIRouter(prefix="/test-support", tags=["test-support"])
 # Every app table a browser e2e touches, for /clear-db (foreign-key safe order).
 _CLEAR_TABLES = (
     "money_import_record",
+    "mcp_access",
     "grid_layouts",
     "chat_uploads",
     "chat_report_revisions",

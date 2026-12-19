@@ -43,9 +43,9 @@ session check fails the run if the checkout's `settings.json` appeared during
 it. Every runner passes its own disposable settings file and uses
 `scripts/disposable_db.py` to check the name.
 
-**Only two settings are in the database:** `local_timezone` and
-`query_financial_data_enabled`, on the `application_settings` row, because they
-change what one set of books means or what may be done with it. See
+The `application_settings` row holds `local_timezone` and
+`query_financial_data_enabled` because they change what one set of books means
+or what may be done with it. Container MCP access has a dedicated table. See
 [`architecture.md`](architecture.md#configuration-what-moves-and-what-does-not).
 
 ## Where the URLs come from
@@ -373,6 +373,25 @@ so only the outer commit makes the mutation and successful audit durable. The
 recurring enter, skip and ledger update and delete tools also compare the reviewed state
 under that write lock.
 
+## Container MCP access (#0481)
+
+`mcp_access` has a primary key and `CHECK (id = 1)` for at most one row.
+Revision `0034_mcp_access` creates it empty. Clients need an issued token to
+connect. Settings stores an opaque generation UUID and a 32-byte SHA-256 verifier. The bearer itself
+never enters the SQLite session. The table is outside the curated reporting
+views.
+
+A Settings change compares the generation it read with the current row in the
+write statement. Concurrent creation claims the singleton once, and concurrent
+rotation replaces only the generation that the Admin reviewed. An approved
+MCP financial write checks the same generation after `BEGIN IMMEDIATE`, before
+entering the shared service. Rotating first invalidates the approval. A write
+that gets the lock first commits before rotation can commit.
+
+SQLite backups carry the verifier. Restoring a backup may restore an older
+credential. Regenerate from Settings before
+re-exposing a restored server.
+
 ## The migration path
 
 `backend/alembic/versions/` starts from **one baseline**, `0001_baseline`,
@@ -407,6 +426,7 @@ docstring states its data rules in full; in brief:
 | `0031_remove_amazon_import` | drops the six `amazon_*` and four `purchase_classification_*` tables with their rows, and the saved layouts of the Amazon grids; labels already applied stay on their ledger entries. Downgrade is refused, because the rows cannot be reconstructed |
 | `0032_one_money_import` | singleton import record and backfill from `mny:` ledger FITIDs; records unknown historical filenames/summaries explicitly, and refuses downgrade |
 | `0033_mcp_tool_context` | identifies MCP audit and report owners in `chat_sessions`; existing sessions remain browser chats |
+| `0034_mcp_access` | creates the container MCP access singleton table without a credential |
 
 Before `0028` runs, `app.migrate` creates a missing settings file and, unless
 `MIDINERO_SETTINGS_COPY=0`, copies the app-wide columns of the database it is

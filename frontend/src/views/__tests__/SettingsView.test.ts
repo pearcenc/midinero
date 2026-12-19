@@ -15,6 +15,8 @@ import {
   getModelCatalog,
   getCodexStatus,
   getModelSources,
+  getMcpStatus,
+  issueMcpToken,
   createModelEndpoint,
   selectModelSource,
   getSystemConfiguration,
@@ -39,6 +41,8 @@ vi.mock('@/api/settings', () => ({
   startCodexLogin: vi.fn(),
   cancelCodexLogin: vi.fn(),
   getModelSources: vi.fn(),
+  getMcpStatus: vi.fn(),
+  issueMcpToken: vi.fn(),
   createModelEndpoint: vi.fn(),
   updateModelEndpoint: vi.fn(),
   deleteModelEndpoint: vi.fn(),
@@ -199,6 +203,11 @@ describe('SettingsView', () => {
     })
     vi.mocked(listLabels).mockResolvedValue([])
     vi.mocked(getAgentToolSettings).mockResolvedValue(defaultAgentTools)
+    vi.mocked(getMcpStatus).mockResolvedValue({
+      available: false,
+      configured: false,
+      generation: null,
+    })
     vi.mocked(getApplicationSettings).mockResolvedValue({ settings: allSettings })
     vi.mocked(getCodexStatus).mockResolvedValue({
       state: 'signed_out',
@@ -629,8 +638,7 @@ describe('SettingsView', () => {
     expect(wrapper.findAll('[role="tabpanel"]')).toHaveLength(1)
     expect(wrapper.find('[data-test="settings-panel-general"]').exists()).toBe(true)
 
-    // A control belongs to exactly one tab, so the others' are not merely
-    // hidden — they are absent until their tab is open.
+    // The other tabs' controls appear when those tabs open.
     expect(wrapper.find('[data-test="add-label"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="settings-import-money"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="query-financial-data-toggle"]').exists()).toBe(
@@ -639,13 +647,44 @@ describe('SettingsView', () => {
     expect(wrapper.find('[data-test="settings-tab-memories"]').exists()).toBe(false)
   })
 
+  it('keeps the MCP reveal across tabs and discards it when Admin access is lost', async () => {
+    const empty = { available: true, configured: false, generation: null }
+    const issued = {
+      ...empty,
+      configured: true,
+      generation: 'current',
+      token: 'synthetic-token',
+    }
+    vi.mocked(getMcpStatus).mockResolvedValueOnce(empty).mockResolvedValue(issued)
+    vi.mocked(issueMcpToken).mockResolvedValue(issued)
+    const wrapper = mountView()
+    await flushPromises()
+    const mcp = wrapper.get('[data-test="mcp-settings"]')
+    await mcp.get('button').trigger('click')
+    await flushPromises()
+    expect(mcp.get<HTMLInputElement>('input[readonly]').element.value).toBe(
+      issued.token,
+    )
+
+    await openTab(wrapper, 'labels')
+    expect(mcp.isVisible()).toBe(false)
+    await openTab(wrapper, 'general')
+    expect(mcp.get<HTMLInputElement>('input[readonly]').element.value).toBe(
+      issued.token,
+    )
+
+    useIdentityStore().role = 'ReadOnly'
+    await flushPromises()
+    expect(wrapper.find('[data-test="mcp-settings"]').exists()).toBe(false)
+  })
+
   it('swaps the visible panel when another tab is selected', async () => {
     const wrapper = mountView()
     await flushPromises()
     await openTab(wrapper, 'labels')
 
     expect(wrapper.find('[data-test="settings-panel-labels"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="settings-panel-general"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="settings-panel-general"]').isVisible()).toBe(false)
     expect(
       wrapper.get('[data-test="settings-tab-labels"]').attributes('aria-selected'),
     ).toBe('true')

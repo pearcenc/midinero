@@ -88,9 +88,8 @@ class Settings(BaseSettings):
     # tokens stay where they are.
     settings_file: str = ""
 
-    # Startup-only container MCP transport (#0480). The credential lives in a file.
-    mcp_enabled: bool = False
-    mcp_token_file: str = ""
+    # Startup-only operator override. Settings manages access within the container.
+    mcp_enabled: bool = True
     # Whether `app.migrate` copies the app-wide columns of the database it
     # migrates into a settings file that does not exist yet (#0425). The
     # desktop shell turns it off for every file opened from the menu (#0426).

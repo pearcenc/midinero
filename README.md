@@ -632,16 +632,23 @@ that run against a disposable database.
 
 ### Container MCP server (#0480)
 
-To expose the chat agent's data tools to a trusted native MCP client, configure
-the container with the variables below and mount the token file read-only. The
-file must be readable by the container user (UID 10001). Generate a dedicated
-random token, for example with `openssl rand -hex 32`, and keep the file in
-your secret store. Restart the container after rotating it.
+As an Admin in the container's web UI, open **Settings → General → MCP client
+access** and click **Generate token**. MCP is available by default in the
+container and requires a token before clients can connect. Copy the bearer token
+while Settings displays it, then add it to your client's secret configuration.
+Settings shows the token only when it issues it. **Regenerate token** replaces
+it immediately. Update your clients and reconnect with new sessions.
 
-| Environment variable | Value |
-|---|---|
-| `MIDINERO_MCP_ENABLED` | `1` to enable the endpoint. Defaults to off. |
-| `MIDINERO_MCP_TOKEN_FILE` | Absolute container path to the bearer token, for example `/run/secrets/midinero-mcp`. |
+For deployments upgrading from a mounted token, remove the old mount and
+`MIDINERO_MCP_TOKEN_FILE` from the deployment, then generate a token in Settings
+and update every client. The old token stops authenticating on upgrade.
+`MIDINERO_MCP_ENABLED=0` is an optional startup kill switch that removes the
+transport and Settings controls even if the database has a token. Ordinary
+setup and rotation take effect from Settings immediately.
+
+A SQLite backup includes the verifier. Restoring an older backup can restore
+its previous credential. Keep MCP behind the perimeter while restoring, and
+regenerate the token from Settings before exposing the restored server again.
 
 In the MCP client, select **Streamable HTTP** and set the URL to
 `http://127.0.0.1:8000/mcp` for the loopback example above. Configure the

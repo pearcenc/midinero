@@ -72,10 +72,14 @@ def test_a_fresh_file_reaches_head_through_the_chain(migrated: Path) -> None:
         stored = connection.execute(
             text("SELECT version_num FROM alembic_version")
         ).scalar_one()
+        assert (
+            connection.execute(text("SELECT count(*) FROM mcp_access")).scalar_one()
+            == 0
+        )
     assert stored == head_revision()
     # The chain extends the baseline rather than replacing it, which is the
     # property #0303 asked for and #0304 is the first use of.
-    assert head_revision() == "0033_mcp_tool_context"
+    assert head_revision() == "0034_mcp_access"
 
 
 #: Check constraints SQLAlchemy emits for a non-native ``Enum``. They are in the
@@ -98,6 +102,7 @@ NAMED_CHECK_CONSTRAINTS = frozenset(
         "ck_report_title",
         "ck_report_render_status",
         "ck_budget_only_bill",
+        "ck_mcp_access_singleton",
     }
 )
 

@@ -53,6 +53,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Text,
     UniqueConstraint,
     Uuid,
@@ -333,6 +334,17 @@ class ImportBatch(Base):
         server_default=func.now(),
         nullable=False,
     )
+
+
+class McpAccess(Base):
+    """Singleton access state for the container MCP endpoint (#0481)."""
+
+    __tablename__ = "mcp_access"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_mcp_access_singleton"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    generation: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    verifier: Mapped[bytes] = mapped_column(LargeBinary(32), nullable=False)
 
 
 class MoneyImportRecord(Base):

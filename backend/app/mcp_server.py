@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import os
@@ -10,10 +11,12 @@ import re
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
-from anyio import CancelScope
+from anyio import CancelScope, create_task_group
+from anyio.abc import TaskGroup, TaskStatus
 from mcp import types
 from mcp.server import Server
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
@@ -30,7 +33,7 @@ from pydantic_ai.usage import RunUsage
 from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-from starlette.types import Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 
 from app import repositories as repo
 from app import runtime_settings, sandbox, settings_file
@@ -54,7 +57,7 @@ from app.tool_runtime import (
 )
 
 APPROVAL_TIMEOUT_SECONDS = 120
-TOKEN_PATTERN = re.compile(rb"[A-Za-z0-9._~+/-]{32,512}={0,2}")
+TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
 class McpSession:
@@ -166,21 +169,68 @@ async def _confirm(
     return "denied" if response.action == "decline" else "cancelled"
 
 
+@dataclass(frozen=True)
+class McpGeneration:
+    generation: UUID
+    manager: StreamableHTTPSessionManager
+    stop: asyncio.Event
+
+
 class McpEndpoint:
-    def __init__(self, settings: Settings, token: bytes) -> None:
+    def __init__(self, settings: Settings) -> None:
         self._settings = settings
-        self._token = token
-        self._manager: StreamableHTTPSessionManager | None = None
+        self._admission = asyncio.Lock()
+        self._current: McpGeneration | None = None
+        self._tasks: TaskGroup | None = None
 
     @asynccontextmanager
     async def run(self) -> AsyncIterator[None]:
-        manager = StreamableHTTPSessionManager(self._server(), max_sessions=16)
-        async with manager.run():
-            self._manager = manager
+        async with create_task_group() as tasks:
+            self._tasks = tasks
             try:
                 yield
             finally:
-                self._manager = None
+                self._retire()
+                self._tasks = None
+
+    def _retire(self) -> None:
+        if self._current is not None:
+            self._current.stop.set()
+            self._current = None
+
+    async def retire_generation(self, replaced: UUID | None) -> None:
+        async with self._admission:
+            if self._current is not None and self._current.generation == replaced:
+                self._retire()
+
+    @staticmethod
+    async def _run_manager(
+        active: McpGeneration, *, task_status: TaskStatus[None]
+    ) -> None:
+        async with active.manager.run():
+            task_status.started()
+            await active.stop.wait()
+
+    async def _authenticate(self, token: str) -> McpGeneration | None:
+        # A lookup made before a later admission cannot bring back its manager.
+        async with self._admission:
+            async with SessionFactory() as session:
+                access = await repo.get_mcp_access(session)
+            if access is None or not secrets.compare_digest(
+                token_verifier(token), access.verifier
+            ):
+                return None
+            if self._current is None or self._current.generation != access.generation:
+                self._retire()
+                active = McpGeneration(
+                    access.generation,
+                    StreamableHTTPSessionManager(self._server(), max_sessions=16),
+                    asyncio.Event(),
+                )
+                assert self._tasks is not None
+                await self._tasks.start(self._run_manager, active)
+                self._current = active
+            return self._current
 
     @asynccontextmanager
     async def _session(
@@ -225,7 +275,14 @@ class McpEndpoint:
             request = context.request
             assert request is not None
             state = context.lifespan_context
+            generation = request.state.mcp_generation
             async with state.call_lock:
+                async with SessionFactory() as session:
+                    access = await repo.get_mcp_access(session)
+                if access is None or access.generation != generation:
+                    return _result(
+                        "MCP access changed. Reconnect to continue.", error=True
+                    )
                 await runtime_settings.refresh()
                 catalog, backend = await _catalog(
                     self._settings, write_tools=_writes_allowed(request)
@@ -240,7 +297,13 @@ class McpEndpoint:
                     return await _confirm(context, proposal, arguments)
 
                 return await self._call(
-                    catalog, backend, owner, name, arguments, confirm
+                    catalog,
+                    backend,
+                    owner,
+                    name,
+                    arguments,
+                    confirm,
+                    generation=generation,
                 )
 
         server.list_tools()(list_tools)  # type: ignore[no-untyped-call]
@@ -255,6 +318,8 @@ class McpEndpoint:
         name: str,
         arguments: dict[str, Any],
         confirm: Callable[[ApprovalProposal], Awaitable[str]],
+        *,
+        generation: UUID,
     ) -> types.CallToolResult:
         audit = AuditWriter(session_factory=SessionFactory, session_id=owner.id)
         outbox = ToolOutbox()
@@ -266,6 +331,7 @@ class McpEndpoint:
             audit=audit,
             sandbox_backend=backend,
             mcp=True,
+            mcp_generation=generation,
         )
         ctx = RunContext(
             deps=runtime,
@@ -343,9 +409,12 @@ class McpEndpoint:
         scheme, _, token = (
             supplied[0].partition(" ") if len(supplied) == 1 else ("", "", "")
         )
-        if scheme.lower() != "bearer" or not secrets.compare_digest(
-            token.encode("latin-1"), self._token
-        ):
+        active = (
+            await self._authenticate(token)
+            if scheme.lower() == "bearer" and TOKEN_PATTERN.fullmatch(token)
+            else None
+        )
+        if active is None:
             await JSONResponse(
                 {"detail": "MCP bearer credential required"},
                 status_code=401,
@@ -354,30 +423,61 @@ class McpEndpoint:
             return
         # Bind the SDK session to the effective permission on every HTTP message,
         # including elicitation replies. Do not pass the shared secret into the SDK.
+        generation = active.generation
         request = Request(scope)
         capability = "write" if _writes_allowed(request) else "read"
+        scope = {
+            **scope,
+            "headers": [
+                header for header in scope["headers"] if header[0] != b"authorization"
+            ],
+            "state": {**scope.get("state", {}), "mcp_generation": generation},
+        }
         scope["user"] = AuthenticatedUser(
             AccessToken(
-                token="", client_id="midinero-mcp", scopes=[], subject=capability
+                token="",
+                client_id="midinero-mcp",
+                scopes=[],
+                subject=f"{generation}:{capability}",
             )
         )
-        assert self._manager is not None
-        await self._manager.handle_request(scope, receive, send)
+        response_started = False
+
+        async def track_response(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await active.manager.handle_request(scope, receive, track_response)
+        except (AssertionError, RuntimeError) as exc:
+            # The pinned SDK can resume after body buffering or session admission
+            # with its task group already shut down.
+            if response_started or not active.stop.is_set():
+                raise
+            if isinstance(exc, RuntimeError) and str(exc) not in {
+                "Task group is not initialized. Make sure to use run().",
+                "This task group is not active; no new tasks can be started.",
+            }:
+                raise
+            await JSONResponse(
+                {"detail": "MCP session ended. Reconnect with the current token."},
+                status_code=404,
+            )(scope, receive, send)
+
+
+def token_verifier(token: str) -> bytes:
+    return hashlib.sha256(token.encode("ascii")).digest()
+
+
+def container_available(settings: Settings) -> bool:
+    return (
+        os.environ.get("MIDINERO_CONTAINER") == "1"
+        and os.environ.get("MIDINERO_DESKTOP") != "1"
+        and settings.mcp_enabled
+    )
 
 
 def container_endpoint(settings: Settings) -> McpEndpoint | None:
-    if (
-        os.environ.get("MIDINERO_CONTAINER") != "1"
-        or os.environ.get("MIDINERO_DESKTOP") == "1"
-        or not settings.mcp_enabled
-    ):
-        return None
-    try:
-        token = Path(settings.mcp_token_file).read_bytes().strip()
-    except OSError:
-        raise RuntimeError("MCP requires a readable MIDINERO_MCP_TOKEN_FILE") from None
-    if not TOKEN_PATTERN.fullmatch(token):
-        raise RuntimeError(
-            "MCP requires a valid bearer token of at least 32 characters"
-        )
-    return McpEndpoint(settings, token)
+    return McpEndpoint(settings) if container_available(settings) else None

@@ -106,6 +106,8 @@ EXPECTED: dict[tuple[str, str], bool] = {
     # the handler on `can_write` rather than by taking the whole endpoint away,
     # because a ReadOnly viewer may still turn the model routes and the budgets.
     ("GET", "/api/settings/application"): True,
+    ("GET", "/api/settings/mcp"): True,
+    ("POST", "/api/settings/mcp/token"): False,
     ("GET", "/api/settings/help"): True,
     ("POST", "/api/settings/help/{topic}/dismiss"): True,
     # Presentation only: a layout changes what is drawn, never a record (#0437).
