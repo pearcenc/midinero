@@ -37,6 +37,7 @@ import { getHelocDetail } from '@/api/accounts'
 import type { Account, HelocDetail } from '@/api/types'
 import { formatMoney, parseAmount } from '@/utils/money'
 import HelocSnapshotDialog from '@/components/HelocSnapshotDialog.vue'
+import { useServerRefresh } from '@/stores/dataSync'
 import { useIdentityStore } from '@/stores/identity'
 
 // A lender snapshot is a financial record, so the button that records one — and
@@ -73,19 +74,25 @@ function toggleExpanded(): void {
   }
 }
 
+let request = 0
 async function load() {
+  const current = ++request
   loading.value = true
   error.value = null
   try {
-    detail.value = await getHelocDetail(props.account.id)
+    const loaded = await getHelocDetail(props.account.id)
+    if (current === request) detail.value = loaded
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    if (current === request)
+      error.value = err instanceof Error ? err.message : String(err)
+    return false
   } finally {
-    loading.value = false
+    if (current === request) loading.value = false
   }
 }
 
 watch(() => props.account.id, load, { immediate: true })
+useServerRefresh(load, 'database', () => loading.value || editing.value)
 
 /**
  * A money string for display, or the unavailable marker when the value is
@@ -120,6 +127,8 @@ const snapshot = computed(() => detail.value?.snapshot ?? null)
 const stale = computed(() => detail.value?.snapshot_stale === true)
 
 function onSaved(updated: HelocDetail) {
+  request++
+  loading.value = false
   detail.value = updated
   // The terms may have changed, so let the account list refresh too.
   emit('updated')

@@ -34,6 +34,7 @@ async def save_revision(
     manifest: report_review.Manifest,
     title: str | None = None,
     turn_id: int | None = None,
+    mcp: bool = False,
 ) -> ChatReportRevision:
     """Review before writing, then atomically replace the expected revision."""
     if expected_revision < 0:
@@ -52,6 +53,7 @@ async def save_revision(
         findings=[finding.as_dict() for finding in findings],
         turn_id=turn_id,
         keep=MAX_REVISIONS,
+        mcp=mcp,
     )
     if stored is None:
         raise ReportConflict("Report revision or session ownership changed")
@@ -124,13 +126,13 @@ async def render_revision(
 
 
 async def current_revision(
-    session: AsyncSession, session_id: int
+    session: AsyncSession, session_id: int, *, mcp: bool = False
 ) -> ChatReportRevision | None:
-    report = await repo.get_session_report(session, session_id)
+    report = await repo.get_session_report(session, session_id, mcp=mcp)
     if report is None:
         return None
     return await repo.get_session_report_revision(
-        session, session_id, report.current_revision
+        session, session_id, report.current_revision, mcp=mcp
     )
 
 

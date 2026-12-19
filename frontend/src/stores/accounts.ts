@@ -23,8 +23,13 @@ import type { Account, AccountKind } from '@/api/types'
 export const useAccountsStore = defineStore('accounts', () => {
   const accounts = ref<Account[]>([])
 
+  let request = 0
+
   async function load(): Promise<void> {
-    accounts.value = await listAccounts()
+    const current = ++request
+    const rows = await listAccounts()
+    if (current !== request) return
+    accounts.value = rows
   }
 
   async function add(payload: {

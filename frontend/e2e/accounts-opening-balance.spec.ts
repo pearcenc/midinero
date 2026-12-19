@@ -38,3 +38,32 @@ test('editing the opening balance updates the current balance', async ({ page })
   await row.getByTestId('delete-account').click()
   await expect(row).toHaveCount(0)
 })
+
+test('an independent client updates the balance while an opening-balance draft stays in place', async ({
+  page,
+  request,
+}) => {
+  const created = await request.post('/api/accounts', {
+    data: { name: 'Shared checking', kind: 'checking', opening_balance: '10.00' },
+  })
+  expect(created.ok()).toBe(true)
+  const { id } = (await created.json()) as { id: number }
+  const subscribed = page.waitForResponse('**/api/live-updates')
+  await page.goto('/accounts')
+  expect((await subscribed).ok()).toBe(true)
+  const row = page.locator('.account-row', { hasText: 'Shared checking' })
+  const opening = row.getByTestId('opening-balance')
+  await expect(row.locator('.acct-balance')).toHaveText('$10.00')
+  await opening.fill('37.50')
+
+  const updated = await request.patch(`/api/accounts/${id}`, {
+    data: { opening_balance: '25.00' },
+  })
+  expect(updated.ok()).toBe(true)
+  await expect(row.locator('.acct-balance')).toHaveText('$25.00')
+  await expect(opening).toHaveValue('37.50')
+  await expect(page).toHaveURL(/\/accounts$/)
+
+  await opening.press('Tab')
+  await expect(row.locator('.acct-balance')).toHaveText('$37.50')
+})

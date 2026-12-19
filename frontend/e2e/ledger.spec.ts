@@ -279,3 +279,93 @@ test.describe('ledger view', () => {
     await expect(page.locator('.lv-row', { hasText: 'Only In A' })).toHaveCount(1)
   })
 })
+
+test('a memo draft preserves a label set by another client', async ({
+  page,
+  request,
+}) => {
+  const account = await request.post('/api/accounts', {
+    data: { name: 'Concurrent checking', kind: 'checking' },
+  })
+  expect(account.ok()).toBe(true)
+  const { id } = await account.json()
+  const ledger = `/api/accounts/${id}/ledger`
+  const created = await request.post(ledger, {
+    data: {
+      date: '2026-08-15',
+      amount: '10.00',
+      kind: 'withdrawal',
+      payee: 'Concurrent payee',
+    },
+  })
+  expect(created.ok()).toBe(true)
+  const entry = await created.json()
+  await page.goto(`/accounts/${id}`)
+  const row = page.locator('.lv-row', { hasText: 'Concurrent payee' })
+  await row.click()
+  const memo = page.getByTestId('field-memo')
+  await memo.fill('My memo draft')
+
+  const label = await request.post('/api/labels', {
+    data: { name: 'New shared label' },
+  })
+  expect(label.ok()).toBe(true)
+  const createdLabel = await label.json()
+  const labelled = await request.patch(`${ledger}/${entry.id}`, {
+    data: { label_id: createdLabel.id },
+  })
+  expect(labelled.ok()).toBe(true)
+  await expect(row).toContainText('New shared label')
+  await expect(memo).toHaveValue('My memo draft')
+  const save = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PATCH' &&
+      new URL(response.url()).pathname === `${ledger}/${entry.id}`,
+  )
+  await page.getByTestId('save').click()
+  const saved = await save
+  expect(saved.ok()).toBe(true)
+  expect(saved.request().postDataJSON()).toEqual({ memo: 'My memo draft' })
+  expect(await saved.json()).toMatchObject({
+    memo: 'My memo draft',
+    label: { id: createdLabel.id },
+  })
+})
+
+test('editing a legacy manual withdrawal preserves its negative amount and kind', async ({
+  page,
+  request,
+}) => {
+  const account = await request.post('/api/accounts', {
+    data: { name: 'Legacy checking', kind: 'checking' },
+  })
+  expect(account.ok()).toBe(true)
+  const { id } = await account.json()
+  const ledger = `/api/accounts/${id}/ledger`
+  const created = await request.post(ledger, {
+    data: {
+      date: '2026-08-15',
+      amount: '-10.00',
+      kind: 'manual',
+      payee: 'Legacy withdrawal',
+    },
+  })
+  expect(created.ok()).toBe(true)
+  const entry = await created.json()
+  await page.goto(`/accounts/${id}`)
+  await page.locator('.lv-row', { hasText: 'Legacy withdrawal' }).click()
+  await expect(page.getByTestId('field-amount')).toHaveValue('10')
+
+  await page.getByTestId('field-amount').fill('15.25')
+  const save = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PATCH' &&
+      new URL(response.url()).pathname === `${ledger}/${entry.id}`,
+  )
+  await page.getByTestId('save').click()
+  const saved = await save
+  expect(saved.ok()).toBe(true)
+  expect(saved.request().postDataJSON()).toEqual({ amount: '-15.25' })
+  expect(await saved.json()).toMatchObject({ amount: '-15.25', kind: 'manual' })
+  await expect(page.getByTestId('lv-total')).toHaveText('-$15.25')
+})

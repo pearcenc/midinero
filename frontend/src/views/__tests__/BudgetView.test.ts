@@ -262,7 +262,7 @@ it('ignores stale period responses and reloads after financial writes', async ()
   await flushPromises()
   expect(view.getComponent(BudgetChart).props('rows')).toHaveLength(1)
   const calls = vi.mocked(getBudget).mock.calls.length
-  useDataSyncStore().budgetRevision++
+  useDataSyncStore().database++
   await flushPromises()
   expect(getBudget).toHaveBeenCalledTimes(calls + 1)
   view.unmount()

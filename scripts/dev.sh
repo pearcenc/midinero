@@ -43,7 +43,7 @@ echo "> migrating the application database to head"
 echo "> starting backend (uvicorn on :8000)"
 (
   cd "$REPO_ROOT/backend"
-  nohup uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 \
+  nohup env MIDINERO_HOST=127.0.0.1 MIDINERO_PORT=8000 uv run python -m app.serve \
     >"$BACKEND_LOG" 2>&1 &
   echo $! >"$BACKEND_PID"
 )

@@ -959,9 +959,32 @@ async def _update_transfer(
         from_entry.memo = to_entry.memo = (
             None if edits["memo"] is None else str(edits["memo"])
         )
+    if "check_num" in edits:
+        entry.check_num = (
+            None if edits["check_num"] is None else str(edits["check_num"])
+        )
     await session.flush()
     await session.commit()
     return entry
+
+
+async def ledger_deletion_entries(
+    session: AsyncSession, entry: LedgerEntry
+) -> list[LedgerEntry]:
+    """Return the ledger rows removed by a delete, in execution order."""
+    doomed = [entry]
+    if entry.kind == EntryKind.TRANSFER:
+        transfer = await repo.get_transfer_for_entry(session, entry.id)
+        if transfer is not None:
+            mate_id = (
+                transfer.to_entry_id
+                if transfer.from_entry_id == entry.id
+                else transfer.from_entry_id
+            )
+            mate = await repo.get_ledger_entry(session, mate_id)
+            if mate is not None:
+                doomed.append(mate)
+    return doomed
 
 
 async def delete_ledger_entry(session: AsyncSession, entry: LedgerEntry) -> None:
@@ -975,18 +998,7 @@ async def delete_ledger_entry(session: AsyncSession, entry: LedgerEntry) -> None
     occurrence is left ``entered`` with nothing behind it (#0428): the series'
     latest is reopened as Unmatch would, an older one is marked skipped.
     """
-    doomed = [entry]
-    if entry.kind == EntryKind.TRANSFER:
-        transfer = await repo.get_transfer_for_entry(session, entry.id)
-        if transfer is not None:
-            mate_id = (
-                transfer.to_entry_id
-                if transfer.from_entry_id == entry.id
-                else transfer.from_entry_id
-            )
-            mate = await repo.get_ledger_entry(session, mate_id)
-            if mate is not None:
-                doomed.append(mate)
+    doomed = await ledger_deletion_entries(session, entry)
     released = [await _undo_accept(session, row, older="skip") for row in doomed]
     for row in doomed:
         await repo.delete_ledger_entry(session, row)
@@ -1515,11 +1527,28 @@ async def preview_skip(
         (o.due_date, o.seq)
         for o in await repo.list_pending_occurrences(session, item.id)
     ]
+    remaining_count = item.remaining_count
+    anchor_day = item.anchor_day
+    # Budget Only catch-up resolves elapsed allowances before the skip loop.
+    while (
+        item.active
+        and item.budget_only
+        and pending
+        and pending[0][0] < asof
+        and remaining_count != 0
+    ):
+        due, seq = pending.pop(0)
+        if anchor_day is None:
+            anchor_day = due.day
+        if remaining_count is not None:
+            remaining_count = max(remaining_count - 1, 0)
+        if not pending and remaining_count != 0:
+            nxt = advance(due, seq, item.frequency, anchor_day)
+            if nxt is not None:
+                pending.append(nxt)
     if mode == "earliest":
         return [due for due, _seq in pending[:1]]
     skipped: list[date] = []
-    remaining_count = item.remaining_count
-    anchor_day = item.anchor_day
     while True:
         targets = [(due, seq) for due, seq in pending if due < asof]
         if not targets:

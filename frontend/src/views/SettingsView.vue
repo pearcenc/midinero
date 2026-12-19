@@ -25,6 +25,8 @@ import {
   updateApplicationSettings,
   selectModelSource,
 } from '@/api/settings'
+import { useServerRefresh } from '@/stores/dataSync'
+import { request } from '@/api/client'
 import TitleBarActions from '@/components/TitleBarActions.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import SettingField from '@/components/SettingField.vue'
@@ -136,6 +138,9 @@ const activeModelSource = ref('codex')
 const modelSources = ref<ModelSources | null>(null)
 const customApiDraftSelected = ref(false)
 const savingConfiguration = ref(false)
+const editingProvider = ref(false)
+const modelSourceRefreshBlocked = () =>
+  savingConfiguration.value || (activeTab.value === 'models' && editingProvider.value)
 const customModelSourceSelected = computed(() => activeModelSource.value !== 'codex')
 const selectedConfiguration = computed(() =>
   customModelSourceSelected.value || customApiDraftSelected.value
@@ -177,13 +182,21 @@ const advancedSettings = settingsIn('advanced')
  */
 const modelCatalog = ref<ModelCatalog | null>(null)
 
-async function loadModelCatalog(): Promise<void> {
+let catalogRead = 0
+let catalogRequest: Promise<ModelCatalog> | undefined
+async function loadModelCatalog(fresh = false): Promise<void | false> {
+  if (fresh) catalogRequest = undefined
+  const request = ++catalogRead
+  const pending = (catalogRequest ??= getModelCatalog())
   try {
-    modelCatalog.value = await getModelCatalog()
+    const catalog = await pending
+    if (request !== catalogRead) return
+    modelCatalog.value = catalog
     if (!identity.canWrite && modelCatalog.value.source_kind === 'custom') {
       activeModelSource.value = 'custom'
     }
   } catch (err) {
+    if (request !== catalogRead) return
     modelCatalog.value = {
       available: false,
       problem: err instanceof Error ? err.message : String(err),
@@ -192,23 +205,54 @@ async function loadModelCatalog(): Promise<void> {
       fallback_efforts: [],
       models: [],
     }
+    return false
+  } finally {
+    if (catalogRequest === pending) catalogRequest = undefined
   }
 }
 
 async function modelSourceChanged(source: string): Promise<void> {
   activeModelSource.value = source
   customApiDraftSelected.value = false
-  await loadModelCatalog()
+  await loadModelCatalog(true)
 }
 
-async function loadModelSources(): Promise<void> {
-  if (!identity.canWrite) return
-  modelSources.value = await getModelSources()
-  await modelSourceChanged(modelSources.value.active_source)
+let sourcesRead = 0
+let stagedSources: { request: number; sources: ModelSources } | undefined
+watch(modelSourceRefreshBlocked, (blocked) => {
+  if (blocked || !stagedSources) return
+  const { request, sources } = stagedSources
+  stagedSources = undefined
+  if (request === sourcesRead) void adoptModelSources(sources, true)
+})
+
+async function adoptModelSources(
+  sources: ModelSources,
+  passive: boolean,
+): Promise<void | false> {
+  modelSources.value = sources
+  activeModelSource.value = sources.active_source
+  if (!passive) customApiDraftSelected.value = false
+  return loadModelCatalog(passive)
+}
+
+async function loadModelSources(passive = false): Promise<void | false> {
+  if (!identity.canWrite) return loadModelCatalog()
+  const request = ++sourcesRead
+  const sources = await getModelSources()
+  if (request !== sourcesRead) return
+  if (passive && modelSourceRefreshBlocked()) {
+    stagedSources = { request, sources }
+    return
+  }
+  return adoptModelSources(sources, passive)
 }
 
 async function selectConfiguration(mode: string): Promise<void> {
   if (mode === selectedConfiguration.value || savingConfiguration.value) return
+  sourcesRead++
+  catalogRead++
+  settingsRead++
   savingConfiguration.value = true
   error.value = null
   try {
@@ -253,6 +297,7 @@ async function selectConfiguration(mode: string): Promise<void> {
 }
 
 async function sourcesChanged(sources: ModelSources): Promise<void> {
+  sourcesRead++
   modelSources.value = sources
   await modelSourceChanged(sources.active_source)
 }
@@ -264,6 +309,17 @@ const choicesFor = (setting: SettingDescriptor) =>
 
 const systemConfig = ref<SystemConfiguration | null>(null)
 const systemLoading = ref(false)
+const backups = ref<{ available: boolean; latest: string | null } | null>(null)
+
+let backupRead = 0
+async function loadBackups(): Promise<void> {
+  const requestId = ++backupRead
+  const result = await request<typeof backups.value>('/api/backups')
+  if (requestId === backupRead) backups.value = result
+}
+useServerRefresh(() => {
+  if (activeTab.value === 'system') return loadBackups()
+}, 'runtime')
 /** Groups, in the order the server listed them, so the tab reads top-down. */
 const systemGroups = computed(() => {
   const groups = new Map<string, SystemConfiguration['settings']>()
@@ -275,26 +331,60 @@ const systemGroups = computed(() => {
   return [...groups.entries()].map(([name, rows]) => ({ name, rows }))
 })
 
-onMounted(async () => {
-  if (!identity.canWrite) void loadModelCatalog()
-  void loadModelSources().catch((err) => {
-    error.value = err instanceof Error ? err.message : String(err)
-    void loadModelCatalog()
-  })
+let settingsRead = 0
+const settingsLoading = ref(false)
+const settingsBusy = () =>
+  Boolean(savingSetting.value || savingAgentTool.value || modelSourceRefreshBlocked())
+async function loadSettings(): Promise<void | false> {
+  const request = ++settingsRead
+  settingsLoading.value = true
   try {
-    const [, loadedAgentTools, loadedSettings, loadedMoneyStatus] = await Promise.all([
-      store.load(),
+    const [loadedAgentTools, loadedSettings, loadedMoneyStatus] = await Promise.all([
       getAgentToolSettings(),
       getApplicationSettings(),
       getMoneyImportStatus(),
     ])
+    if (request !== settingsRead) return
     moneyImportStatus.value = loadedMoneyStatus
     agentTools.value = loadedAgentTools
     adoptSettings(loadedSettings.settings)
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    if (request === settingsRead)
+      error.value = err instanceof Error ? err.message : String(err)
+    return false
+  } finally {
+    settingsLoading.value = false
   }
+}
+
+onMounted(() => {
+  void store.load().catch((err) => {
+    error.value = String(err)
+  })
+  void loadSettings()
+  void loadModelSources().catch((err) => {
+    error.value = err instanceof Error ? err.message : String(err)
+    void loadModelCatalog()
+  })
 })
+
+useServerRefresh(loadSettings, 'any', () => settingsLoading.value || settingsBusy())
+useServerRefresh(() => loadModelSources(true), 'runtime', modelSourceRefreshBlocked)
+useServerRefresh(
+  async () => {
+    if (activeTab.value === 'models') return loadModelCatalog()
+    if (activeTab.value === 'system') return loadSystem()
+  },
+  'connection',
+  () => savingConfiguration.value || systemLoading.value,
+)
+useServerRefresh(
+  () => {
+    if (activeTab.value === 'system') return loadSystem()
+  },
+  'any',
+  () => systemLoading.value,
+)
 
 /**
  * The System tab reads on open rather than at mount so it can
@@ -302,22 +392,27 @@ onMounted(async () => {
  * once at load (#0202).
  */
 watch(activeTab, (tab) => {
-  if (tab === 'system') void loadSystem()
+  if (tab === 'system') {
+    void loadSystem()
+    void loadBackups().catch(() => undefined)
+  }
 })
 
-async function loadSystem(): Promise<void> {
+async function loadSystem(): Promise<void | false> {
   systemLoading.value = true
   error.value = null
   try {
     systemConfig.value = await getSystemConfiguration()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+    return false
   } finally {
     systemLoading.value = false
   }
 }
 
 async function saveSetting(name: string, value: SettingValue): Promise<void> {
+  settingsRead++
   savingSetting.value = name
   error.value = null
   try {
@@ -341,6 +436,7 @@ async function saveSetting(name: string, value: SettingValue): Promise<void> {
 
 async function setAgentTool(key: 'query_financial_data_enabled', enabled: boolean) {
   if (!agentTools.value) return
+  settingsRead++
   const previous = { ...agentTools.value }
   agentTools.value = { ...agentTools.value, [key]: enabled }
   savingAgentTool.value = key
@@ -365,6 +461,7 @@ const pyodideStatus = computed(() =>
 
 async function setSandboxBackend(backend: SandboxBackend) {
   if (!agentTools.value || agentTools.value.sandbox_backend === backend) return
+  settingsRead++
   const previous = { ...agentTools.value }
   agentTools.value = { ...agentTools.value, sandbox_backend: backend }
   savingAgentTool.value = 'sandbox_backend'
@@ -653,6 +750,7 @@ async function confirmDelete() {
             :catalog="modelCatalog"
             :sources="modelSources"
             @sources-changed="sourcesChanged"
+            @editing-changed="editingProvider = $event"
           />
           <p v-else-if="!modelSources" class="muted">Loading model sources…</p>
         </template>
@@ -858,12 +956,24 @@ async function confirmDelete() {
           stay readable while the credential does not.
         </p>
 
-        <p v-if="systemLoading" class="muted" data-test="system-loading">
+        <p
+          v-if="systemLoading && !systemConfig"
+          class="muted"
+          data-test="system-loading"
+        >
           Reading the live configuration…
         </p>
 
         <template v-else-if="systemConfig">
           <h3 class="mn-section-title sub">What this adds up to</h3>
+          <dl v-if="backups" class="derived-list">
+            <div class="derived-row">
+              <dt>Latest automatic backup</dt>
+              <dd data-test="latest-automatic-backup">
+                {{ backups.available ? (backups.latest ?? 'None yet') : 'Unavailable' }}
+              </dd>
+            </div>
+          </dl>
           <dl class="derived-list" data-test="system-derived">
             <div
               v-for="fact in systemConfig.derived"

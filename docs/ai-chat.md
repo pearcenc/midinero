@@ -24,6 +24,65 @@ financial-data tools).
 > made back into the tool audit as a read. A search never writes and never
 > requires approval.
 
+## Container MCP (#0480)
+
+Committed MCP mutations appear automatically in open Midinero UIs through
+the [live update feed](architecture.md#live-updates-across-clients-0480).
+Browser chat and MCP keep their own transports and session ownership.
+
+The opt-in container route `/mcp` uses the official Python MCP SDK's stateful
+Streamable HTTP transport for protocol revision `2025-11-25`. It calls the same
+allowlisted functions, with the same Pydantic AI parameter schemas and validators,
+repositories, safety gates, audits and sandbox as the chat agent. It reads the
+effective sandbox and checks both the per-file SQL toggle and reporting
+availability when listing or invoking tools. The MCP server invokes these tools
+directly, including against a deployment with no configured language model.
+
+Each MCP protocol session owns its reports, audit rows and sandbox workspace.
+A call can publish a forecast export and later calls in that session can analyze
+it. Reconnecting with a new MCP session starts an empty workspace. Pyodide
+files are removed on normal session teardown, including idle expiry, and Pyvisor
+uses its own `mcp-<uuid>` session lease. The server holds up to 16 sessions and
+expires idle sessions after 30 minutes. Tool audits and reviewed report revisions
+remain in the database. The [database guide](database.md) describes their ownership.
+
+The catalog omits `view_image` and `open_import`, which require browser chat
+uploads and client context. A provider runs hosted web search as part of a
+configured Midinero chat model request. MCP clients use their own search
+capabilities. Report tools support editing, reading and static review in MCP.
+Their results report `not_rendered` because there is no browser render feedback.
+MCP has no access to ordinary chat messages, ordinary chat reports or uploads.
+
+A valid MCP bearer grants tools even if the browser's anonymous role is ReadOnly.
+A proxy-asserted ReadOnly requester only receives read, report and sandbox tools.
+The SDK binds a session to the effective tool permission on every HTTP request,
+including elicitation replies. The bearer has no effect on the browser role.
+
+Bearer and Origin checks run before the settings snapshot is loaded.
+
+A protected write still goes through deterministic safety and domain
+prevalidation and produces the structured approval proposal. MCP sends the
+proposal's description and changes, plus the submitted arguments, in a standard
+form elicitation request related to that tool call. The form accepts or declines
+the entire proposal, including every target in a label batch. It has no editable
+write parameters. Accept resolves the call's broker and allows the shared write
+handler to proceed. Recurring enter and skip bind the pending occurrence IDs and
+reviewed state. Ledger edits preview both legs of a linked transfer, and deletion also
+shows reconciliation effects, including account-wide recomputation of derived
+proposals when a payment is reopened. MCP also rechecks available before/after
+previews for other tools, including label batches. These reviews are checked
+again in the write transaction. A change
+since review requires a new confirmation. MCP commits a successful write and
+its audit outcome in the same SQLite transaction. Decline, cancel, a malformed
+reply, or a two-minute timeout
+leaves the books untouched and records an audit outcome. A client without form
+elicitation gets an error explaining the requirement and keeps read access.
+Midinero relies on the trusted client's report of confirmation. The protocol
+response provides no independent proof of human interaction.
+
+See the [operator setup](../README.md#container-mcp-server-0480) and the
+[MCP form elicitation specification](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation).
+
 ## Layering
 
 ```
@@ -33,6 +92,7 @@ ChatPanel.vue ── /api/chat/*  ──►  app/api/chat.py         (SSE stream
   api/chat.ts (SSE reader)                                    reviewed-label writes)
   ChatSubTurnBubble.vue              app/agent.py            (build_agent, guard, persona)
   ChatHistoryView.vue
+Native MCP client ── /mcp ────►  app/mcp_server.py       (container only)
                                      app/agent_tools.py      (data tools)
                                      app/tool_safety.py      (pure safety gate)
                                      app/safety_judge.py     (optional LLM judge)
@@ -436,8 +496,8 @@ non-decimal or oversized amount; prevalidation runs the same
 `services.validate_occurrence_edits` the `PUT
 /api/recurring/{id}/occurrences` route uses (a date off the next 24, a third
 decimal place) before an approval is ever shown; the approval card is a
-Date / Before / After table; and the frontend's `dataSync` refreshes the
-recurring and forecast views after it. Like every write tool it is absent from
+Date / Before / After table. The [live update feed](architecture.md#live-updates-across-clients-0480)
+refreshes the recurring and forecast views after the commit. Like every write tool it is absent from
 the read-only build.
 
 **Skipping an occurrence (#0451).** `skip_recurring(item_id, mode)` marks the

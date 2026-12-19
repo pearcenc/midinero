@@ -49,6 +49,8 @@ dependencies = [
     # must be outside the dev group — the image builds --no-dev (#0229). A
     # different distribution from httpx2 above, which is openai's.
     "httpx==0.28.1",
+    "mcp==1.30.0",                     # container Streamable HTTP (#0480)
+    "anyio>=4.6",                      # cancellation shielding for MCP (#0480)
     # Report document review parses HTML5, JavaScript and CSS (#0369).
     "justhtml==3.13.0",
     "tree-sitter==0.26.0",
@@ -65,7 +67,6 @@ dev = [
     "coverage>=7.6",
     "ruff==0.16.4",
     "mypy==2.3.1",
-    "anyio>=4.6",
     # httpx is a runtime dependency — see [project].dependencies, not here.
 ]
 

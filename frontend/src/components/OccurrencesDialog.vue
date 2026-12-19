@@ -7,6 +7,7 @@
 import { RotateCcw } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 
+import { useServerRefresh } from '@/stores/dataSync'
 import LabelPill from '@/components/LabelPill.vue'
 import { listOccurrences, setOccurrenceAmounts } from '@/api/recurring'
 import { centsOf, formatMoney, parseAmount } from '@/utils/money'
@@ -59,13 +60,20 @@ function isChanged(row: DraftRow): boolean {
   return centsOf(String(row.amount)) !== centsOf(row.original)
 }
 
-async function load() {
+let occurrenceRead = 0
+async function load(passive = false) {
+  const current = ++occurrenceRead
   error.value = null
-  saving.value = false
   loading.value = true
-  rows.value = []
+  if (!passive) rows.value = []
   try {
     const result = await listOccurrences(props.row.id)
+    if (
+      current !== occurrenceRead ||
+      !props.open ||
+      (passive && rows.value.some(isChanged))
+    )
+      return
     seriesAmount.value = result.series_amount
     rows.value = result.occurrences.map((o) => ({
       dueDate: o.due_date,
@@ -75,8 +83,9 @@ async function load() {
     }))
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+    return false
   } finally {
-    loading.value = false
+    if (current === occurrenceRead) loading.value = false
   }
 }
 
@@ -86,6 +95,12 @@ watch(
     if (open) void load()
   },
   { immediate: true },
+)
+
+useServerRefresh(
+  () => load(true),
+  'database',
+  () => !props.open || loading.value || saving.value || rows.value.some(isChanged),
 )
 
 function close() {

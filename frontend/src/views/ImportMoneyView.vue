@@ -13,6 +13,7 @@ import type {
   MoneyImportSummary,
   MoneyImportStatus,
 } from '@/api/types'
+import { useServerRefresh } from '@/stores/dataSync'
 import TitleBarActions from '@/components/TitleBarActions.vue'
 import MoneyImportNotice from '@/components/MoneyImportNotice.vue'
 import { formatMoney, parseAmount } from '@/utils/money'
@@ -46,9 +47,14 @@ const committing = ref(false)
 
 const importStatus = ref<MoneyImportStatus | null>(null)
 
+let statusRead = 0
 async function loadImportStatus() {
-  importStatus.value = await getMoneyImportStatus()
+  const request = ++statusRead
+  const status = await getMoneyImportStatus()
+  if (request === statusRead) importStatus.value = status
 }
+
+useServerRefresh(loadImportStatus, 'database', () => parsing.value || committing.value)
 
 onMounted(async () => {
   try {
@@ -177,7 +183,12 @@ async function onCommit() {
         your record and Money import is turned off for this database.
       </p>
       <div
-        v-if="identity.canWrite && importStatus && !importStatus.imported && !summary"
+        v-if="
+          identity.canWrite &&
+          importStatus &&
+          (!importStatus.imported || selectedFile) &&
+          !summary
+        "
         class="choose"
       >
         <input
@@ -197,7 +208,7 @@ async function onCommit() {
           @input="onPassword"
         />
         <button
-          :disabled="!selectedFile || !password || parsing"
+          :disabled="!selectedFile || !password || parsing || importStatus.imported"
           class="mn-btn mn-btn--accent"
           data-test="money-parse-button"
           @click="onParse"
@@ -210,7 +221,7 @@ async function onCommit() {
       <p v-if="error" class="mn-error" data-test="money-import-error">{{ error }}</p>
 
       <!-- Read-only preview: automatic account mapping + per-account counts -->
-      <template v-if="preview && !summary && !importStatus?.imported">
+      <template v-if="preview && !summary">
         <section class="mn-card preview" data-test="money-preview">
           <h2 class="mn-section-title">Accounts ({{ preview.accounts.length }})</h2>
           <p class="hint">
@@ -300,7 +311,7 @@ async function onCommit() {
         </section>
 
         <button
-          :disabled="committing || unresolvedLabels"
+          :disabled="committing || unresolvedLabels || importStatus?.imported"
           class="mn-btn mn-btn--accent"
           data-test="money-import-button"
           @click="onCommit"

@@ -6,6 +6,7 @@ import LabelSelect from '@/components/LabelSelect.vue'
 import { createLabel, listLabels } from '@/api/recurring'
 
 import type { Label } from '@/api/types'
+import { useLabelsStore } from '@/stores/labels'
 
 vi.mock('@/api/recurring', () => ({
   listLabels: vi.fn(),
@@ -56,6 +57,21 @@ describe('LabelSelect', () => {
     expect(options).toHaveLength(2)
     expect(options[0].classes()).toContain('selected')
     expect(wrapper.find('[data-test="label-create"]').exists()).toBe(false)
+  })
+
+  it('preserves the menu scroll when the shared label list is refreshed', async () => {
+    vi.mocked(listLabels).mockResolvedValue(
+      labels.map((label) => ({ ...label, usage: 0 })),
+    )
+    const wrapper = mountSelect()
+    await flushPromises()
+    await wrapper.get('[data-test="label-input"]').trigger('focus')
+    const menu = wrapper.get('[data-test="label-options"]')
+    menu.element.scrollTop = 32
+    const store = useLabelsStore()
+    store.labels = store.labels.map((label) => ({ ...label, usage: 1 }))
+    await flushPromises()
+    expect(menu.element.scrollTop).toBe(32)
   })
 
   it('clears the label to none', async () => {

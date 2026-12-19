@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Annotated, cast
@@ -52,8 +52,8 @@ from app.chat_service import (
     ensure_session_title,
     run_agent_response,
 )
-from app.chat_uploads import UPLOADS, with_upload_note
-from app.config import Settings, settings
+from app.chat_uploads import with_upload_note
+from app.config import settings
 from app.db import SessionFactory, get_session
 from app.identity import RequestIdentity
 from app.models import (
@@ -63,10 +63,6 @@ from app.models import (
     ChatTurn,
     ChatTurnStatus,
     ChatUpload,
-)
-from app.pyvisor_client import (
-    PyvisorClient,
-    compute_session_id,
 )
 from app.schemas import (
     ChatMessageOut,
@@ -79,7 +75,8 @@ from app.schemas import (
     WebCitationOut,
 )
 from app.sql_query import financial_query_available
-from app.tool_runtime import AuditWriter, ChatDataRuntime, Outbox
+from app.tool_runtime import AuditWriter, Outbox
+from app.tool_runtime import build_data_runtime as _build_data_deps
 
 MAX_MESSAGE_LENGTH = 4000
 # "Approve whenever":  write approvals no longer expire, so a single user can
@@ -222,75 +219,6 @@ def _with_upload_notes(
 def _sse(payload: dict[str, object]) -> str:
     """Serialize one SSE ``data:`` frame (JSON), terminated by a blank line."""
     return f"data: {json.dumps(payload)}\n\n"
-
-
-def _build_data_deps(
-    chat_session: ChatSession,
-    *,
-    settings_: Settings,
-    outbox: Outbox,
-    approvals: PendingApprovalBroker,
-    audit: AuditWriter,
-    sandbox_backend: str | None = None,
-    compute_client_factory: Callable[[Settings], object | None] | None = None,
-    pyvisor_session_id_override: str | None = None,
-    turn_id: int | None = None,
-) -> ChatDataRuntime:
-    """Build the data-tool runtime deps for one ``event_stream`` (feature #0070).
-
-    ``sandbox_backend`` is the turn's effective backend (#0398); omitted, it is
-    ``pyvisor`` when ``pyvisor_base_url`` is set and ``pyodide`` otherwise. For
-    Pyvisor, ``compute_client_factory`` (defaults to the real
-    :class:`app.pyvisor_client.PyvisorClient`) and ``pyvisor_session_id_override``
-    (defaults to ``compute_session_id(chat_session.uid)``) are test seams. For
-    Pyodide the sandbox is the chat's local folder (#0399). The override
-    parameter is deliberately **not** named ``compute_session_id`` so it cannot
-    shadow the imported helper used in the default branch.
-    """
-    backend = (
-        sandbox_backend
-        if sandbox_backend is not None
-        else ("pyvisor" if settings_.pyvisor_base_url else "pyodide")
-    )
-    compute_client: object | None = None
-    local: object | None = None
-    if backend == "pyvisor":
-        if compute_client_factory is not None:
-            compute_client = compute_client_factory(settings_)
-        else:
-            compute_client = PyvisorClient(
-                settings_.pyvisor_base_url,
-                poll_deadline=settings_.pyvisor_poll_timeout_seconds,
-            )
-    else:
-        local = sandbox.local_sandbox(settings_, chat_session.uid)
-    folder = (
-        sandbox.session_folder(settings_, chat_session.uid)
-        if getattr(settings_, "database_url", None)
-        else None
-    )
-    pyvisor_session_id = (
-        pyvisor_session_id_override
-        if pyvisor_session_id_override is not None
-        else compute_session_id(chat_session.uid)
-    )
-    return ChatDataRuntime(
-        session_factory=SessionFactory,
-        settings=settings_,
-        session_id=chat_session.id,
-        turn_id=turn_id,
-        pyvisor_session_id=pyvisor_session_id,
-        approvals=approvals,
-        outbox=outbox,
-        audit=audit,
-        search_enabled=chat_session.search_enabled,
-        sandbox_backend=backend,
-        sandbox=local,
-        uploads_dir=folder / UPLOADS if folder is not None else None,
-        # Pyvisor: ChatDataRuntime wraps the client in a PyvisorSandbox.
-        compute_enabled=backend == "pyvisor",
-        compute_client=compute_client,
-    )
 
 
 # Authorization note (#0185/#0186). Everything in this router except

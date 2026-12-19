@@ -292,3 +292,11 @@ def test_owned_home_switches_both_directions_without_borrowing_key(
         assert (external / "auth.json").is_file()
     finally:
         runtime_settings.reset()
+
+
+@pytest.mark.parametrize("expiry", [1e300, 10**200, float("nan"), float("inf"), -1e300])
+def test_unrepresentable_token_expiry_is_ignored(expiry: int | float) -> None:
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": expiry}).encode()).rstrip(
+        b"="
+    )
+    assert codex_profile.jwt_expiry(f"e30.{payload.decode()}.sig") is None

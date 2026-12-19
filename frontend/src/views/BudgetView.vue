@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ChartBar, Check, X } from '@lucide/vue'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import TitleBarActions from '@/components/TitleBarActions.vue'
 import BudgetChart, {
@@ -11,7 +11,7 @@ import { getBudget, type BudgetResponse } from '@/api/budget'
 import { updateLabelSpendingVisibility } from '@/api/recurring'
 import { useLabelsStore } from '@/stores/labels'
 import { useLedgerSearchStore } from '@/stores/ledgerSearch'
-import { useDataSyncStore } from '@/stores/dataSync'
+import { useServerRefresh } from '@/stores/dataSync'
 import { useIdentityStore } from '@/stores/identity'
 import { usePrivacyStore } from '@/stores/privacy'
 import {
@@ -80,10 +80,12 @@ const oneTimeBills = computed(() =>
 )
 const money = (value: string) => formatMoney(parseAmount(value))
 
-async function load() {
+async function load(passive = false) {
   const id = ++requestId
-  loading.value = true
-  error.value = null
+  if (!passive) {
+    loading.value = true
+    error.value = null
+  }
   try {
     const range =
       preset.value === 'custom'
@@ -100,14 +102,15 @@ async function load() {
     }
     const [result] = await Promise.all([
       getBudget(range.dateFrom, range.dateTo),
-      labels.load(),
+      passive ? undefined : labels.load(),
     ])
     if (id === requestId) data.value = result
   } catch (err) {
-    if (id === requestId) {
+    if (id === requestId && !passive) {
       error.value = err instanceof Error ? err.message : String(err)
       data.value = null
     }
+    return false
   } finally {
     if (id === requestId) loading.value = false
   }
@@ -127,10 +130,12 @@ function drillDownToSearch(selected: BudgetChartRow) {
   })
   void router.push({ name: 'ledger-search' })
 }
+const chooserRows = ref<typeof labelRows.value>([])
 async function openLabelModal() {
   if (!identity.canWrite) return
   preferenceError.value = null
   draftIds.value = [...selectedLabelIds.value]
+  chooserRows.value = labelRows.value
   showLabelModal.value = true
   await nextTick()
   chooser.value?.focus()
@@ -165,9 +170,9 @@ async function confirmLabels() {
   preferenceError.value = null
   try {
     const updated = await updateLabelSpendingVisibility(
-      labelRows.value.map((item) => ({
-        id: item.id,
-        spending_visible: draftIds.value.includes(item.id),
+      chooserRows.value.map(({ id }) => ({
+        id,
+        spending_visible: draftIds.value.includes(id),
       })),
     )
     labels.labels = labels.labels.map((item) => ({
@@ -183,10 +188,10 @@ async function confirmLabels() {
   }
 }
 onMounted(() => void load())
-const sync = useDataSyncStore()
-watch(
-  () => sync.budgetRevision,
-  () => void load(),
+useServerRefresh(
+  () => load(true),
+  'database',
+  () => loading.value || showLabelModal.value || saving.value,
 )
 </script>
 
@@ -231,7 +236,7 @@ watch(
                 class="date-input"
                 :max="customEnd && customEnd < today() ? customEnd : today()"
                 data-test="budget-custom-start"
-                @change="load"
+                @change="load()"
               />
             </label>
             <label>
@@ -243,7 +248,7 @@ watch(
                 :min="customStart"
                 :max="today()"
                 data-test="budget-custom-end"
-                @change="load"
+                @change="load()"
               />
             </label>
           </div>
@@ -332,7 +337,7 @@ watch(
           {{ preferenceError }}
         </p>
         <div class="label-list" data-test="budget-label-list">
-          <label v-for="row in labelRows" :key="row.id" class="label-choice">
+          <label v-for="row in chooserRows" :key="row.id" class="label-choice">
             <input
               type="checkbox"
               :disabled="saving"

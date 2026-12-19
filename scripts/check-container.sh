@@ -70,7 +70,13 @@ container_id="$(docker run -d --read-only --tmpfs /tmp \
   --tmpfs /data:uid=10001,gid=10001,mode=0700 \
   -e MIDINERO_BIND_BEYOND_LOOPBACK=1 \
   -e MIDINERO_DATABASE_URL=sqlite+aiosqlite:////data/container.test.db \
-  -e MIDINERO_SETTINGS_FILE=/data/settings.test.json "$image")"
+  -e MIDINERO_SETTINGS_FILE=/data/settings.test.json \
+  -e MIDINERO_MCP_ENABLED=1 -e MIDINERO_MCP_TOKEN_FILE=/data/mcp-probe-token \
+  --entrypoint sh "$image" -ec '
+    umask 077
+    python -c "import secrets; print(secrets.token_urlsafe(32))" > /data/mcp-probe-token
+    exec /app/entrypoint.sh
+  ')"
 cleanup() {
   docker rm -f "$container_id" >/dev/null
 }
@@ -116,7 +122,31 @@ async def main() -> None:
 
 asyncio.run(main())
 PY
-    echo 'OK: migrations, API health, reporting surface and built SPA on a disposable database'
+    docker exec -i "$container_id" python - <<'PY'
+import asyncio
+from pathlib import Path
+
+import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+
+async def main() -> None:
+    token = Path("/data/mcp-probe-token").read_text().strip()
+    async with (
+        httpx.AsyncClient(headers={"Authorization": f"Bearer {token}"}, trust_env=False) as http,
+        streamable_http_client("http://127.0.0.1:8000/mcp", http_client=http) as (read, write, _),
+        ClientSession(read, write) as mcp,
+    ):
+        assert (await mcp.initialize()).protocolVersion == "2025-11-25"
+        assert "list_accounts" in {tool.name for tool in (await mcp.list_tools()).tools}
+        assert not (await mcp.call_tool("list_accounts")).isError
+    print("MCP Streamable HTTP initialized, listed tools and called list_accounts")
+
+
+asyncio.run(main())
+PY
+    echo 'OK: migrations, API health, reporting surface, built SPA and MCP on a disposable database'
     exit 0
   fi
   if [ "$(docker inspect --format '{{.State.Running}}' "$container_id")" != true ]; then

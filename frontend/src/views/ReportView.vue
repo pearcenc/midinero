@@ -19,6 +19,7 @@ import {
   reportFrameUrl,
 } from '@/api/reports'
 import type { RenderDiagnostic, ReportRevision } from '@/api/reports'
+import { useServerRefresh } from '@/stores/dataSync'
 import TitleBarActions from '@/components/TitleBarActions.vue'
 import { usePrivacyStore } from '@/stores/privacy'
 import { buildDownload, downloadName, fetchRuntime } from '@/utils/reportDownload'
@@ -91,15 +92,17 @@ function loadFrame(): void {
       )
     : null
 }
-async function load(): Promise<void> {
+async function load(passive = false): Promise<void | false> {
   const request = ++requestId
-  clearTimeout(graceTimer)
-  channel = crypto.randomUUID().replaceAll('-', '')
-  frameSrc.value = null
-  report.value = null
-  detail.value = null
-  error.value = null
-  loading.value = true
+  if (!passive) {
+    clearTimeout(graceTimer)
+    channel = ''
+    frameSrc.value = null
+    report.value = null
+    detail.value = null
+    error.value = null
+    loading.value = true
+  }
   try {
     const id = sessionId.value
     if (!Number.isSafeInteger(id) || id < 1) throw new Error('Invalid report session')
@@ -109,16 +112,21 @@ async function load(): Promise<void> {
       loaded &&
       Number.isSafeInteger(selected) &&
       selected > 0 &&
+      (!passive || !route.query.render) &&
       selected !== loaded.revision
         ? await getReportRevision(id, selected)
         : loaded
     if (request !== requestId) return
+    const changed =
+      detail.value?.report_id !== shown?.report_id ||
+      detail.value?.revision !== shown?.revision
     report.value = loaded
     detail.value = shown
-    loadFrame()
+    if (!passive || changed) loadFrame()
   } catch (err) {
     if (request === requestId)
       error.value = err instanceof Error ? err.message : String(err)
+    return false
   } finally {
     if (request === requestId) loading.value = false
   }
@@ -129,6 +137,11 @@ watch(
   { immediate: true },
 )
 watch(() => privacy.maskEnabled, loadFrame)
+useServerRefresh(
+  () => load(true),
+  'database',
+  () => loading.value,
+)
 
 async function renderFinished(
   items: RenderDiagnostic[],

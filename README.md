@@ -630,10 +630,54 @@ either direction.
 deployment.** It mounts the gated `/test-support` router for Playwright browser tests
 that run against a disposable database.
 
+### Container MCP server (#0480)
+
+To expose the chat agent's data tools to a trusted native MCP client, configure
+the container with the variables below and mount the token file read-only. The
+file must be readable by the container user (UID 10001). Generate a dedicated
+random token, for example with `openssl rand -hex 32`, and keep the file in
+your secret store. Restart the container after rotating it.
+
+| Environment variable | Value |
+|---|---|
+| `MIDINERO_MCP_ENABLED` | `1` to enable the endpoint. Defaults to off. |
+| `MIDINERO_MCP_TOKEN_FILE` | Absolute container path to the bearer token, for example `/run/secrets/midinero-mcp`. |
+
+In the MCP client, select **Streamable HTTP** and set the URL to
+`http://127.0.0.1:8000/mcp` for the loopback example above. Configure the
+client to send `Authorization: Bearer <token>` on every request using its secret
+configuration. Browser-origin requests are refused. The server uses a pre-shared
+bearer, so the client must support custom authorization headers and stateful
+Streamable HTTP, including streamed responses. Hosted clients that require OAuth
+discovery or browser sign-in need a different integration.
+
+For remote access, terminate TLS at a trusted proxy, restrict access to the
+intended clients, and prevent direct access to the upstream port. If exposing a
+separate MCP hostname, proxy only the exact `/mcp` path and keep the browser/API
+on its existing private perimeter. Preserve the Authorization and MCP headers,
+disable response buffering for SSE, and allow more than two minutes for a
+tool-call stream. Strip inbound identity headers and inject the authoritative
+identity if your proxy asserts roles. Keep authorization headers out of proxy
+logs and URLs. The MCP credential grants access to financial data through the
+tool catalog. Share it only with clients you trust to handle that data.
+
+A financial write requires form elicitation in the connected client. Review the
+entire proposed change there before accepting. A client without that capability
+can still read. Midinero relies on the trusted client's confirmation report as
+its signal to proceed. Read the [MCP tool and approval contract](docs/ai-chat.md#container-mcp-0480)
+for roles, workspace lifetime and tool availability. See the
+[MCP Streamable HTTP specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+for transport requirements.
+
+Open Midinero tabs and windows refresh after a committed change from MCP, chat,
+the browser, an import or background work. Keep `/api/live-updates` on the
+ordinary browser/API perimeter and allow SSE responses to stream through its
+proxy. See the [live update contract](docs/architecture.md#live-updates-across-clients-0480).
+
 ## Roles, and where the perimeter is
 
-The app has **no authentication and no user model**. What it has is
-**authorization**: a request carrying `X-Tailscale-User-LoginName` resolves to a
+The browser API has **no user model**. Its ordinary container and checkout
+access relies on the deployment perimeter and **authorization**: a request carrying `X-Tailscale-User-LoginName` resolves to a
 role, and a request carrying none resolves to the anonymous role, which is
 `Admin` by default. Local `make dev`, `pytest` and the e2e suite send no such
 header and get full Admin capability with nothing configured.

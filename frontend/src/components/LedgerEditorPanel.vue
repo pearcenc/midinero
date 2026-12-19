@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 
 import LabelSelect from '@/components/LabelSelect.vue'
 
+import type { LedgerMutation } from '@/api/ledger'
 import type { Account, LedgerEntry, Label } from '@/api/types'
 
 const props = defineProps<{
@@ -28,7 +29,7 @@ interface LedgerEntryForm {
 }
 
 const emit = defineEmits<{
-  (e: 'submit', payload: LedgerEntryForm): void
+  (e: 'submit', payload: LedgerEntryForm, edits: LedgerMutation): void
   (e: 'delete', entryId: number): void
   (e: 'cancel'): void
 }>()
@@ -76,6 +77,10 @@ function kindForEntry(entry: LedgerEntry | null): EditorKind {
   return parseFloat(entry.amount) < 0 ? 'withdrawal' : 'deposit'
 }
 
+let original: LedgerEntryForm | undefined
+const isTransfer = () => kind.value === 'transfer'
+const isNew = () => props.entry == null
+
 watch(
   () => props.entry,
   (entry) => {
@@ -102,12 +107,11 @@ watch(
       check_num.value = ''
       transferTo.value = null
     }
+    original = entry ? readForm() : undefined
   },
   { immediate: true },
 )
 
-const isTransfer = () => kind.value === 'transfer'
-const isNew = () => props.entry == null
 // On edit the transfer's From/To accounts are fixed; only create picks a To.
 const isEditTransfer = () => isTransfer() && !isNew()
 
@@ -115,7 +119,7 @@ function selectKind(next: EditorKind) {
   kind.value = next
 }
 
-function submit() {
+function readForm(): LedgerEntryForm {
   const form: LedgerEntryForm = {
     date: date.value,
     amount: String(amount.value),
@@ -130,7 +134,35 @@ function submit() {
     // fixed destination (edit). Equal accounts are prevented by the target list.
     form.to_account_id = transferTo.value
   }
-  emit('submit', form)
+  return form
+}
+
+function submit() {
+  const form = readForm()
+  const edits: LedgerMutation = { ...form }
+  if (original) {
+    for (const field of Object.keys(form) as (keyof LedgerEntryForm)[]) {
+      if (form[field] === original[field]) delete edits[field]
+    }
+    if (form.kind !== original.kind) {
+      edits.amount = form.amount
+    } else if (
+      props.entry?.kind === 'manual' &&
+      form.kind === 'withdrawal' &&
+      edits.amount !== undefined
+    ) {
+      // The API preserves the signed amount on a legacy manual row.
+      edits.amount = `-${edits.amount}`
+    }
+    // A linked transfer uses the paired-write path for shared fields.
+    if (
+      form.kind === 'transfer' &&
+      props.entry?.transfer &&
+      (['amount', 'date', 'memo', 'payee'] as const).some((field) => field in edits)
+    )
+      edits.kind = 'transfer'
+  }
+  emit('submit', form, edits)
 }
 </script>
 

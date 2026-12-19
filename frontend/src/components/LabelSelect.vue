@@ -104,10 +104,28 @@ watch(menu, (list, _, onCleanup) => {
 })
 
 watch(
-  [matches, canCreate],
+  query,
   () => {
     activeIndex.value = null
     if (menu.value) menu.value.scrollTop = 0
+    positionMenu()
+  },
+  { flush: 'post' },
+)
+
+watch(
+  [matches, canCreate],
+  ([options, create], [previousOptions]) => {
+    const active = activeIndex.value
+    if (active !== null) {
+      const previous = previousOptions[active]
+      const next = previous
+        ? options.findIndex((option) => option.id === previous.id)
+        : create
+          ? options.length
+          : -1
+      activeIndex.value = next < 0 ? null : next
+    }
     positionMenu()
   },
   { flush: 'post' },

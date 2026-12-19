@@ -14,8 +14,15 @@ import type { Label, LabelWithUsage } from '@/api/types'
 export const useLabelsStore = defineStore('labels', () => {
   const labels = ref<LabelWithUsage[]>([])
 
+  let request = 0
+  const loaded = ref(false)
+
   async function load(): Promise<void> {
-    labels.value = await listLabels()
+    const current = ++request
+    const rows = await listLabels()
+    if (current !== request) return
+    labels.value = rows
+    loaded.value = true
   }
 
   async function ensure(name: string, color?: string): Promise<Label> {
@@ -40,5 +47,5 @@ export const useLabelsStore = defineStore('labels', () => {
     await load()
   }
 
-  return { labels, load, ensure, updateColor, remove }
+  return { labels, loaded, load, ensure, updateColor, remove }
 })

@@ -38,8 +38,8 @@ export const useIdentityStore = defineStore('identity', () => {
   const canWrite = computed(() => role.value === 'Admin')
 
   /**
-   * Fetch the identity once. Safe to call again (the app start-up path calls it
-   * exactly once); a failure leaves the anonymous-Admin fallback in place.
+   * Resolve at startup and on feed reconnect. A transient error keeps the last
+   * identity, or the initial fallback before the server has answered.
    */
   async function load(): Promise<void> {
     try {
@@ -48,10 +48,7 @@ export const useIdentityStore = defineStore('identity', () => {
       role.value = identity.role
       asserted.value = identity.asserted
     } catch {
-      // Degrade to an unproxied local run rather than to a locked-out one.
-      displayName.value = FALLBACK_DISPLAY_NAME
-      role.value = 'Admin'
-      asserted.value = false
+      // The current identity remains in place while the server is unavailable.
     } finally {
       resolved.value = true
     }

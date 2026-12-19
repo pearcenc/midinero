@@ -2037,6 +2037,28 @@ async def list_occurrences_after(
     return list(result.scalars().all())
 
 
+async def list_ledger_reconciliation_links(
+    session: AsyncSession, entry_id: int
+) -> tuple[list[LedgerOccurrenceLink], list[LedgerEntryLink]]:
+    """Occurrence and import links that depend on this ledger entry."""
+    occurrence_links = await session.scalars(
+        select(LedgerOccurrenceLink)
+        .where(LedgerOccurrenceLink.ledger_entry_id == entry_id)
+        .order_by(LedgerOccurrenceLink.id)
+    )
+    entry_links = await session.scalars(
+        select(LedgerEntryLink)
+        .where(
+            or_(
+                LedgerEntryLink.imported_entry_id == entry_id,
+                LedgerEntryLink.manual_entry_id == entry_id,
+            )
+        )
+        .order_by(LedgerEntryLink.id)
+    )
+    return list(occurrence_links), list(entry_links)
+
+
 async def list_occurrence_links(
     session: AsyncSession, occurrence_ids: Sequence[int]
 ) -> list[LedgerOccurrenceLink]:
@@ -2193,7 +2215,7 @@ async def list_chat_sessions(session: AsyncSession) -> list[ChatSession]:
     (sidebar default). Soft-deleted sessions are hidden from the UI."""
     result = await session.execute(
         select(ChatSession)
-        .where(ChatSession.archived.is_(False))
+        .where(ChatSession.archived.is_(False), ChatSession.mcp.is_(False))
         .order_by(ChatSession.updated_at.desc(), ChatSession.id.desc())
     )
     return list(result.scalars().all())
@@ -2219,9 +2241,10 @@ async def create_chat_session(
     title: str | None,
     search_enabled: bool,
     tools_enabled: bool = False,
+    mcp: bool = False,
 ) -> ChatSession:
     chat_session = ChatSession(
-        title=title, search_enabled=search_enabled, tools_enabled=tools_enabled
+        title=title, search_enabled=search_enabled, tools_enabled=tools_enabled, mcp=mcp
     )
     session.add(chat_session)
     await session.flush()
@@ -2239,7 +2262,9 @@ async def get_chat_session(
     """
     result = await session.execute(
         select(ChatSession).where(
-            ChatSession.id == session_id, ChatSession.archived.is_(False)
+            ChatSession.id == session_id,
+            ChatSession.archived.is_(False),
+            ChatSession.mcp.is_(False),
         )
     )
     return result.scalar_one_or_none()
@@ -2268,7 +2293,7 @@ async def delete_chat_session(session: AsyncSession, session_id: int) -> bool:
     archiving an already-archived session returns ``True``.
     """
     chat_session = await session.get(ChatSession, session_id)
-    if chat_session is None:
+    if chat_session is None or chat_session.mcp:
         return False
     chat_session.archived = True
     await session.flush()
@@ -2380,7 +2405,11 @@ async def create_chat_turn(session: AsyncSession, session_id: int) -> ChatTurn |
     parent = (
         await session.execute(
             select(ChatSession)
-            .where(ChatSession.id == session_id, ChatSession.archived.is_(False))
+            .where(
+                ChatSession.id == session_id,
+                ChatSession.archived.is_(False),
+                ChatSession.mcp.is_(False),
+            )
             .with_for_update()
         )
     ).scalar_one_or_none()
@@ -2774,19 +2803,23 @@ async def list_budget_entries(
 
 
 async def get_session_report(
-    session: AsyncSession, session_id: int
+    session: AsyncSession, session_id: int, *, mcp: bool = False
 ) -> ChatReport | None:
     """Only an active owning session exposes its report."""
     result = await session.execute(
         select(ChatReport)
         .join(ChatSession, ChatSession.id == ChatReport.session_id)
-        .where(ChatReport.session_id == session_id, ChatSession.archived.is_(False))
+        .where(
+            ChatReport.session_id == session_id,
+            ChatSession.archived.is_(False),
+            ChatSession.mcp.is_(mcp),
+        )
     )
     return result.scalar_one_or_none()
 
 
 async def get_session_report_revision(
-    session: AsyncSession, session_id: int, revision: int
+    session: AsyncSession, session_id: int, revision: int, *, mcp: bool = False
 ) -> ChatReportRevision | None:
     result = await session.execute(
         select(ChatReportRevision)
@@ -2795,6 +2828,7 @@ async def get_session_report_revision(
         .where(
             ChatReport.session_id == session_id,
             ChatSession.archived.is_(False),
+            ChatSession.mcp.is_(mcp),
             ChatReportRevision.revision == revision,
         )
     )
@@ -2811,6 +2845,7 @@ async def append_report_revision(
     findings: list[dict[str, object]],
     turn_id: int | None,
     keep: int,
+    mcp: bool = False,
 ) -> ChatReportRevision | None:
     """Claim a revision atomically; return None on stale or unavailable ownership."""
     owned_turn = (
@@ -2823,7 +2858,10 @@ async def append_report_revision(
         else literal_column("1")
     )
     active = select(ChatSession.id).where(
-        ChatSession.id == session_id, ChatSession.archived.is_(False), owned_turn
+        ChatSession.id == session_id,
+        ChatSession.archived.is_(False),
+        ChatSession.mcp.is_(mcp),
+        owned_turn,
     )
     if expected_revision == 0:
         await session.execute(
@@ -2877,7 +2915,11 @@ async def record_report_render(
     owned = (
         select(ChatReport.id)
         .join(ChatSession, ChatSession.id == ChatReport.session_id)
-        .where(ChatReport.session_id == session_id, ChatSession.archived.is_(False))
+        .where(
+            ChatReport.session_id == session_id,
+            ChatSession.archived.is_(False),
+            ChatSession.mcp.is_(False),
+        )
     )
     stored = await session.scalar(
         update(ChatReportRevision)
@@ -2900,7 +2942,11 @@ async def list_session_report_revisions(
         select(ChatReportRevision)
         .join(ChatReport, ChatReport.id == ChatReportRevision.report_id)
         .join(ChatSession, ChatSession.id == ChatReport.session_id)
-        .where(ChatSession.id == session_id, ChatSession.archived.is_(False))
+        .where(
+            ChatSession.id == session_id,
+            ChatSession.archived.is_(False),
+            ChatSession.mcp.is_(False),
+        )
         .order_by(ChatReportRevision.revision)
     )
     return list(result.scalars().all())

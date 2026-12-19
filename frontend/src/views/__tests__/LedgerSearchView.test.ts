@@ -8,6 +8,7 @@ import {
   searchLedger,
 } from '@/api/ledgerSearch'
 import type { Account, LedgerSearchPage } from '@/api/types'
+import { useDataSyncStore } from '@/stores/dataSync'
 import { useLedgerSearchStore } from '@/stores/ledgerSearch'
 import { resolveLedgerSearchDateRange } from '@/utils/ledgerSearchDateRange'
 import LedgerSearchView from '@/views/LedgerSearchView.vue'
@@ -136,6 +137,35 @@ describe('LedgerSearchView', () => {
     expect(wrapper.get('[data-test="search-entry-label"]').text()).toContain('dining')
     expect(wrapper.get('[data-test="search-summary"]').text()).toContain('1 match')
     expect(wrapper.get('[data-test="search-summary"]').text()).toContain('-$5.00')
+  })
+
+  it('keeps a live refresh and a scroll-driven search page in order', async () => {
+    const starting = page({ prev_cursor: 'old' })
+    const oldRow = { ...starting.entries[0], id: 2 }
+    let finish!: (value: LedgerSearchPage) => void
+    mockedSearch
+      .mockResolvedValueOnce(starting)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      )
+      .mockResolvedValueOnce(page({ entries: [oldRow] }))
+    const wrapper = await mountView()
+    await wrapper.get('[data-test="search-bar"]').trigger('submit')
+    await flushPromises()
+    useDataSyncStore().database++
+    await flushPromises()
+    await wrapper.get('.results-list').trigger('scroll')
+    expect(mockedSearch).toHaveBeenCalledTimes(2)
+
+    finish(page({ prev_cursor: 'fresh', entries: [{ ...starting.entries[0], id: 3 }] }))
+    await flushPromises()
+    expect(mockedSearch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ before: 'fresh' }),
+    )
+    expect(useLedgerSearchStore().entries.map(({ id }) => id)).toEqual([2, 3])
   })
 
   it('opens a newly returned result set at the newest bottom row', async () => {

@@ -75,16 +75,19 @@ export const useForecastStore = defineStore('forecast', () => {
     }
   }
 
-  async function load(start: string, end: string): Promise<void> {
-    loading.value = true
+  let loadSequence = 0
+  async function load(start: string, end: string, passive = false): Promise<void> {
+    const request = ++loadSequence
+    if (!passive) loading.value = true
     try {
       const res = await getForecast(start, end)
+      if (request !== loadSequence) return
       span.value = res.span
       transactions.value = res.transactions
       accounts.value = res.accounts
       loaded.value = true
     } finally {
-      loading.value = false
+      if (request === loadSequence) loading.value = false
     }
   }
 

@@ -108,7 +108,10 @@ def jwt_expiry(token: str) -> dt.datetime | None:
     exp = claims.get("exp") if isinstance(claims, dict) else None
     if not isinstance(exp, int | float) or isinstance(exp, bool):
         return None
-    return dt.datetime.fromtimestamp(exp, tz=dt.UTC)
+    try:
+        return dt.datetime.fromtimestamp(exp, tz=dt.UTC)
+    except OverflowError, OSError, ValueError:
+        return None
 
 
 def _text(value: object) -> str | None:

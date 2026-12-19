@@ -215,3 +215,42 @@ test('downloaded sandbox blocks navigation and outside resources with review byp
     await context.close()
   }
 })
+
+test('a live report advances on new content and keeps the frame on unrelated commits', async ({
+  page,
+  request,
+}) => {
+  const created = await request.post(`${API}/test-support/unreviewed-report`, {
+    data: { content: content('Live revision one') },
+  })
+  expect(created.ok()).toBe(true)
+  const { session_id } = (await created.json()) as { session_id: number }
+  const subscribed = page.waitForResponse('**/api/live-updates')
+  await page.goto(`/reports/session/${session_id}`)
+  expect((await subscribed).ok()).toBe(true)
+  await expect(page.getByTestId('report-status')).toHaveText('Rendered')
+  const frame = page.getByTestId('report-frame')
+  const original = await frame.getAttribute('src')
+
+  const refreshed = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname === `/api/chat/sessions/${session_id}/report`,
+  )
+  const unrelated = await request.post('/api/labels', { data: { name: 'Live label' } })
+  expect(unrelated.ok()).toBe(true)
+  await refreshed
+  expect(await frame.getAttribute('src')).toBe(original)
+
+  const appended = await request.post(`${API}/test-support/unreviewed-report`, {
+    data: {
+      content: content('Live revision two'),
+      session_id,
+      expected_revision: 1,
+    },
+  })
+  expect(appended.ok()).toBe(true)
+  await expect(page.getByTestId('report-position')).toHaveText('Revision 2 · 2/2')
+  await expect(page.getByTestId('report-title')).toHaveText('Live revision two')
+  await expect(page.getByTestId('report-status')).toHaveText('Rendered')
+})

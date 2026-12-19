@@ -114,6 +114,8 @@ async function onDelete(id: number) {
   }
 }
 
+const openingDraft = ref<Record<number, string>>({})
+
 async function onOpeningChange(account: Account, value: string) {
   if (!identity.canWrite) return
   const trimmed = value.trim()
@@ -229,12 +231,18 @@ onMounted(load)
                       :id="`opening-${account.id}`"
                       class="mn-input opening-input"
                       data-test="opening-balance"
-                      :value="account.opening_balance"
+                      :value="openingDraft[account.id] ?? account.opening_balance"
                       type="text"
                       inputmode="decimal"
                       placeholder="0.00"
                       :disabled="!identity.canWrite"
                       :title="identity.canWrite ? undefined : READ_ONLY_TITLE"
+                      @input="
+                        openingDraft[account.id] = (
+                          $event.target as HTMLInputElement
+                        ).value
+                      "
+                      @blur="delete openingDraft[account.id]"
                       @change="
                         onOpeningChange(
                           account,

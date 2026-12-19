@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     # test gets its own file while the Codex home and provider
     # tokens stay where they are.
     settings_file: str = ""
+
+    # Startup-only container MCP transport (#0480). The credential lives in a file.
+    mcp_enabled: bool = False
+    mcp_token_file: str = ""
     # Whether `app.migrate` copies the app-wide columns of the database it
     # migrates into a settings file that does not exist yet (#0425). The
     # desktop shell turns it off for every file opened from the menu (#0426).

@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import { effectScope } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
 import { deleteGridLayout, listGridLayouts, saveGridLayout } from '@/api/gridLayouts'
 import { useGridColumns } from '@/components/grid/useGridColumns'
+import { useDataSyncStore, useServerRefresh } from '@/stores/dataSync'
 import { useGridLayoutsStore } from '@/stores/gridLayouts'
 import type { GridColumnDef } from '@/utils/gridColumns'
 
@@ -73,6 +76,71 @@ describe('grid layouts store', () => {
     replies[0](saved({ hidden: ['check'] }))
     await Promise.all([first, second])
     expect(store.layouts.ledger?.hidden).toEqual(['memo'])
+  })
+
+  it('preserves a reset and pending save across a passive read, and ignores older reads', async () => {
+    const replies: Array<(value: Awaited<ReturnType<typeof listGridLayouts>>) => void> =
+      []
+    vi.mocked(listGridLayouts).mockImplementation(
+      () => new Promise((resolve) => replies.push(resolve)),
+    )
+    let confirmSave!: (value: ReturnType<typeof saved>) => void
+    vi.mocked(saveGridLayout).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          confirmSave = resolve
+        }),
+    )
+    vi.mocked(deleteGridLayout).mockResolvedValue(undefined)
+    const store = useGridLayoutsStore()
+    const old = store.load()
+    const saving = store.save('ledger', { hidden: ['memo'] })
+    const passive = store.load()
+    await store.reset('forecast')
+    replies[1]({
+      layouts: {
+        ledger: saved({ hidden: ['check'] }),
+        forecast: saved({ hidden: ['date'] }),
+      },
+    })
+    await passive
+    expect(store.layouts.ledger?.hidden).toEqual(['memo'])
+    expect(store.layouts.forecast).toBeUndefined()
+    replies[0]({ layouts: { bills: saved({ hidden: ['amount'] }) } })
+    await old
+    expect(store.layouts.bills).toBeUndefined()
+    confirmSave(saved({ hidden: ['memo'] }))
+    await saving
+  })
+
+  it('reconciles an initial layout read if the first revision arrived before the App watcher', async () => {
+    const replies: Array<(value: Awaited<ReturnType<typeof listGridLayouts>>) => void> =
+      []
+    vi.mocked(listGridLayouts).mockImplementation(
+      () => new Promise((resolve) => replies.push(resolve)),
+    )
+    const sync = useDataSyncStore()
+    const store = useGridLayoutsStore()
+    const firstRead = store.load()
+    sync.receive(`${'a'.repeat(32)}/6/0`)
+    replies[0]({ layouts: { ledger: saved({ hidden: ['check'] }) } })
+    await firstRead
+
+    const scope = effectScope()
+    scope.run(() =>
+      useServerRefresh(
+        () => store.load(),
+        'database',
+        () => store.writing,
+        store.readRevision,
+      ),
+    )
+    expect(replies).toHaveLength(2)
+    replies[1]({ layouts: { ledger: saved({ hidden: ['memo'] }) } })
+    await flushPromises()
+    expect(store.layouts.ledger?.hidden).toEqual(['memo'])
+    expect(store.readRevision).toBe(sync.database)
+    scope.stop()
   })
 
   it('reset forgets the grid’s layout', async () => {

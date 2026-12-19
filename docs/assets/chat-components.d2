@@ -23,6 +23,9 @@ service: "app/chat_service.py — orchestration" {
   activity: "render_activity / build_history"
 }
 
+live: "app/live_updates.py — shared UI revision SSE"
+mcp: "app/mcp_server.py — container /mcp\nstateful SDK transport with bearer\nper-session workspace and audit owner"
+
 agent: "app/agent.py\nbuild_agent\nno_forbidden_tools guard"
 
 tools: "app/agent_tools.py — DATA_TOOL_ALLOWLIST" {
@@ -47,7 +50,7 @@ egress: "outbound reach" {
 }
 
 sbx: "app/sandbox.py — Sandbox interface" {
-  local: "LocalSandbox\nper-chat folder beside the database\n(list/read/write/inputs stay in the backend)"
+  local: "LocalSandbox\nper-session folder beside the database\n(list/read/write/inputs stay in the backend)"
   hosts: "app/sandbox_hosts.py\nElectron hidden renderer (fd 3 channel)\nor Deno (no net/write/run/env)"
   worker: "sandbox/worker.mjs\nPyodide 314 worker, pinned files"
 }
@@ -68,6 +71,9 @@ api.turns -> service.run
 service.run -> agent: "general tool build (session + role gates)"
 service.run -> service.truth: "final answer"
 agent -> tools: "register allowlisted subset"
+mcp -> tools: "register and invoke directly"
+gates.grant -> mcp: "confirm via client elicitation"
+mcp -> reports.tools: "static review; no render feedback"
 agent -> seam: "build_model"
 gates.judge -> seam: "build_model"
 seam -> model: "generation + tool loop"
@@ -111,3 +117,6 @@ agent -> reports.tools: "data-enabled builds, including ReadOnly"
 frontend.store -> reports.viewer: "active-session report_updated"
 reports.viewer -> reports.route: "revision GET + render feedback POST"
 reports.viewer -> reports.runtime: "opaque frame + fresh message channel"
+
+data.app_db -> live: "SQLite commits"
+live -> frontend.store: "persisted chat/history + report refresh"

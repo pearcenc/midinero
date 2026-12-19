@@ -16,14 +16,6 @@ import {
 } from '@/api/chat'
 import { useChatStore } from '@/stores/chat'
 
-const { handleWriteMock } = vi.hoisted(() => ({ handleWriteMock: vi.fn() }))
-
-// The chat store delegates completed-write refreshes to the dataSync store;
-// keep it out of these tests so no extra API calls fire.
-vi.mock('@/stores/dataSync', () => ({
-  useDataSyncStore: () => ({ handleWrite: handleWriteMock }),
-}))
-
 vi.mock('@/api/chat', () => ({
   approveGrant: vi.fn(),
   cancelTurn: vi.fn(),
@@ -517,56 +509,32 @@ describe('chat store', () => {
     expect(turn.content).toBe('Answer')
   })
 
-  it('invokes dataSync.handleWrite on a completed write tool_result', async () => {
+  it('keeps optimistic messages and approvals when the live feed refreshes during a turn', async () => {
     vi.mocked(listSessions).mockResolvedValue([session()])
+    let finish!: () => void
     vi.mocked(sendMessage).mockImplementation(async (_id, _content, onEvent) => {
       onEvent({
-        type: 'tool_result',
+        type: 'approval_request',
+        grantId: 'pending-grant',
         tool: 'update_ledger_entry',
-        kind: 'write',
-        ok: true,
+        description: 'Review update',
+        changes: { columns: ['Change'], rows: [['Update']] },
+        safety_verdict: 'safe',
+      })
+      await new Promise<void>((resolve) => {
+        finish = resolve
       })
       onEvent({ type: 'done', message_id: 1, content: 'ok' })
     })
     const store = useChatStore()
     store.activeSessionId = 5
-    await store.send('update it')
-    expect(handleWriteMock).toHaveBeenCalledWith('update_ledger_entry')
-  })
-
-  it('does not refresh when a write was not approved (ok=false)', async () => {
-    vi.mocked(listSessions).mockResolvedValue([session()])
-    vi.mocked(sendMessage).mockImplementation(async (_id, _content, onEvent) => {
-      onEvent({
-        type: 'tool_result',
-        tool: 'delete_ledger_entry',
-        kind: 'write',
-        ok: false,
-        decision: 'denied',
-      })
-      onEvent({ type: 'done', message_id: 1, content: 'not approved' })
-    })
-    const store = useChatStore()
-    store.activeSessionId = 5
-    await store.send('delete')
-    expect(handleWriteMock).not.toHaveBeenCalled()
-  })
-
-  it('never refreshes on a read tool_result', async () => {
-    vi.mocked(listSessions).mockResolvedValue([session()])
-    vi.mocked(sendMessage).mockImplementation(async (_id, _content, onEvent) => {
-      onEvent({
-        type: 'tool_result',
-        tool: 'query_financial_data',
-        kind: 'read',
-        ok: true,
-      })
-      onEvent({ type: 'done', message_id: 1, content: 'ok' })
-    })
-    const store = useChatStore()
-    store.activeSessionId = 5
-    await store.send('read')
-    expect(handleWriteMock).not.toHaveBeenCalled()
+    const sending = store.send('update it')
+    await store.refreshMessages()
+    expect(listMessages).not.toHaveBeenCalled()
+    expect(store.messages[0].content).toBe('update it')
+    expect(store.pendingApprovals[0].grantId).toBe('pending-grant')
+    finish()
+    await sending
   })
 })
 

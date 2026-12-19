@@ -75,7 +75,7 @@ def test_a_fresh_file_reaches_head_through_the_chain(migrated: Path) -> None:
     assert stored == head_revision()
     # The chain extends the baseline rather than replacing it, which is the
     # property #0303 asked for and #0304 is the first use of.
-    assert head_revision() == "0032_one_money_import"
+    assert head_revision() == "0033_mcp_tool_context"
 
 
 #: Check constraints SQLAlchemy emits for a non-native ``Enum``. They are in the
@@ -820,7 +820,8 @@ def test_0014_preserves_existing_chat_and_financial_rows(tmp_path: Path) -> None
     _alembic(database, "upgrade", "head")
     with engine.connect() as connection:
         for table, rows in before.items():
-            assert connection.execute(text(f"SELECT * FROM {table}")).all() == rows
+            expected = [(*row, 0) for row in rows] if table == "chat_sessions" else rows
+            assert connection.execute(text(f"SELECT * FROM {table}")).all() == expected
         assert (
             connection.execute(text("SELECT count(*) FROM chat_reports")).scalar() == 0
         )

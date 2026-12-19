@@ -230,6 +230,30 @@ including the count and sum over the whole filtered set, takes a few
 milliseconds. If the ledger grows by an order of magnitude, SQLite's FTS5 is the
 answer, not a trigram index.
 
+## Live change observation (#0480)
+
+`app/live_updates.py` holds one observer connection from the application engine
+for the lifetime of the backend. It samples SQLite's `PRAGMA main.data_version`
+about every 750 ms and compares values on that same connection. Each sample
+ends its transaction. New subscribers can wake the shared observer for a
+fresh baseline before their initial reads. The result covers committed writes
+from any other connection, including a background job or an import using a
+repository directly. Pure reads and rolled-back writes leave the revision unchanged. The
+observer establishes a fresh baseline and invalidates clients after connection
+loss. A new backend starts a new epoch after a database switch, restart or
+restore. Supported switches occur with the old backend stopped. Unexpected
+replacement of an open SQLite file ends the observer and requires a restart.
+
+A second snapshot checks app-wide settings file metadata, provider credential
+file metadata, the selected Codex profile and local model cache, Codex login
+and refresh status, and local sandbox availability. The automatic-backup
+directory is scanned only when its metadata changes. The local day also
+invalidates time-dependent data such as HELOC staleness, recurring items,
+forecast and budget. A failing runtime source retains its last good value while the other sources
+continue sampling. The observer publishes coarse counters only and keeps
+one current value for all subscribers. The event carries no record data,
+identity values, paths, credentials or tool arguments.
+
 ## Opening other files, and one backend per file (#0426)
 
 A desktop launch can serve any file. File › New… and File › Open…
@@ -312,8 +336,8 @@ owner-only, so two files with one name in different folders never share or
 prune each other's backups; a database that moves gets a new subfolder and the
 old one is left alone. A backup is named `<name> before <reason>
 YYYYMMDD-HHMMSS.db`, with `-2`, `-3`… when a name is taken. `GET /api/backups`
-tells the SPA whether backups are available and names the open database's
-newest one, and nothing else.
+supplies availability and the open database's newest backup name to
+Settings › System. The live feed invalidates that status when it changes.
 
 **Retention.** After a new automatic backup is written, all but the five newest
 with the same reason in that subfolder are deleted. A file whose lock is held
@@ -329,6 +353,25 @@ partial names then end in `.test.db`. The test runners and
 
 Backups are plaintext, owner-only, and hold only the database file: not the
 settings file, not chat uploads.
+
+## MCP tool context (#0480)
+
+`chat_sessions.mcp` distinguishes MCP audit and report owners from browser
+chats. Ordinary chat, upload and report routes exclude these rows. Each MCP
+tool audit uses the existing `chat_tool_calls` table and links to its own MCP
+session row. Reports use the same revision store, scoped to that owner. The
+reporting SQL authorizer keeps both chat and MCP bookkeeping outside its
+curated financial views. Downgrading past `0033` requires a backup once an MCP
+session owns audit records.
+
+The local MCP sandbox uses `<database stem>-sandbox/mcp-<uuid>/`. Ordinary
+chat folders use `<database stem>-sandbox/<uuid>/`. MCP never mounts chat
+uploads. Read-only financial SQL and finance writes still use the existing
+connection and repository paths. The MCP tool runtime starts an explicit
+`BEGIN IMMEDIATE` after confirmation. Its bound service session uses savepoints,
+so only the outer commit makes the mutation and successful audit durable. The
+recurring enter, skip and ledger update and delete tools also compare the reviewed state
+under that write lock.
 
 ## The migration path
 
@@ -363,6 +406,7 @@ docstring states its data rules in full; in brief:
 | `0030` | the partial unique index `uq_link_occurrence_proposed`, at most one `proposed` link per occurrence: each keeps the latest `manual` proposal or else the earliest, and the others become `superseded`, so Unmatch can still offer them again (#0440) |
 | `0031_remove_amazon_import` | drops the six `amazon_*` and four `purchase_classification_*` tables with their rows, and the saved layouts of the Amazon grids; labels already applied stay on their ledger entries. Downgrade is refused, because the rows cannot be reconstructed |
 | `0032_one_money_import` | singleton import record and backfill from `mny:` ledger FITIDs; records unknown historical filenames/summaries explicitly, and refuses downgrade |
+| `0033_mcp_tool_context` | identifies MCP audit and report owners in `chat_sessions`; existing sessions remain browser chats |
 
 Before `0028` runs, `app.migrate` creates a missing settings file and, unless
 `MIDINERO_SETTINGS_COPY=0`, copies the app-wide columns of the database it is

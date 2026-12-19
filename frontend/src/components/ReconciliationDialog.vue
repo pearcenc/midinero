@@ -18,6 +18,7 @@
 import { computed, ref, watch } from 'vue'
 
 import { matchReconciliation, rejectReconciliation } from '@/api/ledger'
+import { useServerRefresh } from '@/stores/dataSync'
 import { listRecurring } from '@/api/recurring'
 import type { LedgerEntry, RecurringGridRow } from '@/api/types'
 import { formatMoney, parseAmount } from '@/utils/money'
@@ -58,6 +59,7 @@ async function loadItems() {
     items.value = all.filter((row) => row.kind === entryKind.value && !row.budget_only)
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+    return false
   } finally {
     loading.value = false
   }
@@ -73,6 +75,12 @@ watch(
     }
   },
   { immediate: true },
+)
+
+useServerRefresh(
+  loadItems,
+  'database',
+  () => !props.open || loading.value || saving.value,
 )
 
 function close() {

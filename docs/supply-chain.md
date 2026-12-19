@@ -124,6 +124,13 @@ Report review (#0369) pins `justhtml==3.13.0`, `tree-sitter==0.26.0`,
 `webencodings==0.5.1`. These runtime parsers are hash-locked in `backend/uv.lock`
 and under the backend cooldown like any other locked package.
 
+The `mcp` pin supplies the official Python SDK's 2025-11-25 Streamable HTTP
+and elicitation implementations for the container. It uses the SDK's 1.x
+maintenance line and the ordinary backend lock, hash and cooldown gates. The
+desktop uses the same backend lock and leaves the MCP route disabled. The
+container smoke check exercises MCP initialization, tool listing and a read
+against a disposable SQLite file. [Official Python SDK 1.x](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)
+
 ## 7-day release cooldown policy
 
 To reduce the risk of installing a recently-compromised or malformed release, a
@@ -196,7 +203,7 @@ that needs it, the way `.cooldown-allowlist` does on the backend. Remove the
 entry once the version has aged past the window.
 
 The active exceptions are security remediations: certifi in the backend,
-Vite/Vitest in the frontend, and
+Vitest and its mocker in the frontend, and
 Electron/Undici in the desktop shell. They remain fully pinned and hash-locked;
 the exception changes release age only, not integrity or vulnerability scanning.
 
