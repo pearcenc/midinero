@@ -261,6 +261,19 @@ describe('LedgerEditorPanel', () => {
     expect(wrapper.emitted('submit')?.at(-1)?.[1]).toEqual({ label_id: null })
   })
 
+  it.each([
+    { amount: '-10.00', revised: '-15.25' },
+    { amount: '10.00', revised: '15.25' },
+  ])(
+    'preserves the inferred direction of a legacy manual amount',
+    async ({ amount, revised }) => {
+      const wrapper = mountPanel({ entry: entry({ kind: 'manual', amount }) })
+      await wrapper.get('[data-test="field-amount"]').setValue('15.25')
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.emitted('submit')?.at(-1)?.[1]).toEqual({ amount: revised })
+    },
+  )
+
   it('emits delete for an existing entry', () => {
     const wrapper = mountPanel({ entry: importedEdited })
     wrapper.find('[data-test="delete"]').trigger('click')

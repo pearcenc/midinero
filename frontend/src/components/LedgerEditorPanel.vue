@@ -144,8 +144,17 @@ function submit() {
     for (const field of Object.keys(form) as (keyof LedgerEntryForm)[]) {
       if (form[field] === original[field]) delete edits[field]
     }
-    // Changing kind can change the sign. Transfer edits use the paired-write path.
-    if (form.kind !== original.kind) edits.amount = form.amount
+    if (form.kind !== original.kind) {
+      edits.amount = form.amount
+    } else if (
+      props.entry?.kind === 'manual' &&
+      form.kind === 'withdrawal' &&
+      edits.amount !== undefined
+    ) {
+      // The API preserves the signed amount on a legacy manual row.
+      edits.amount = `-${edits.amount}`
+    }
+    // A linked transfer uses the paired-write path for shared fields.
     if (
       form.kind === 'transfer' &&
       props.entry?.transfer &&
