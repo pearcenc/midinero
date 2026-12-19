@@ -26,8 +26,10 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Annotated, Any, Final, Literal, cast
 
+from anyio import CancelScope
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, BinaryContent, RunContext
+from pydantic_ai.toolsets import FunctionToolset
 
 import app.repositories as repo
 import app.services as services
@@ -2770,7 +2772,19 @@ async def _run_write(
             }
         )
 
-        decision_result = await runtime.approvals.await_decision(grant_id)
+        try:
+            decision_result = await runtime.approvals.await_decision(grant_id)
+        except asyncio.CancelledError:
+            if runtime.mcp:
+                with CancelScope(shield=True):
+                    await runtime.audit.record_decision(
+                        call_id,
+                        human_decision="none",
+                        executed=False,
+                        terminal_status="cancelled",
+                        error_code="mcp_request_cancelled",
+                    )
+            raise
         decision = (
             decision_result.decision
             if isinstance(decision_result, ApprovalDecision)
@@ -2848,11 +2862,16 @@ async def _run_write(
             )
             return str(result)
 
+        failed_confirmation = decision in {
+            "elicitation_unavailable",
+            "elicitation_failed",
+        }
         await runtime.audit.record_decision(
             call_id,
-            human_decision=decision,
+            human_decision="none" if failed_confirmation else decision,
             executed=False,
-            terminal_status=decision,
+            terminal_status="blocked" if failed_confirmation else decision,
+            error_code=decision if failed_confirmation else None,
         )
         requested_task_mutation = tool != "remember" or explicitly_requested_memory(
             runtime.current_user_text
@@ -4100,11 +4119,18 @@ PYODIDE_TOOL_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-def _apply_backend_descriptions(
-    agent: Agent[ChatDataRuntime, Any], backend: str
-) -> None:
+def _registered_toolset(
+    target: Agent[ChatDataRuntime, Any] | FunctionToolset[ChatDataRuntime],
+) -> Any:
+    return (
+        target
+        if isinstance(target, FunctionToolset)
+        else getattr(target, "_function_toolset", None)
+    )
+
+
+def _apply_backend_descriptions(toolset: Any, backend: str) -> None:
     """Make every registered description match the build's sandbox backend."""
-    toolset = getattr(agent, "_function_toolset", None)
     tools = getattr(toolset, "tools", None) if toolset is not None else None
     if not isinstance(tools, dict):
         return
@@ -4119,15 +4145,16 @@ def _apply_backend_descriptions(
 
 
 def register_data_tools(
-    agent: Agent[ChatDataRuntime, Any],
+    target: Agent[ChatDataRuntime, Any] | FunctionToolset[ChatDataRuntime],
     *,
     compute_enabled: bool | str = False,
     sandbox_backend: str | None = None,
     query_financial_data_enabled: bool = True,
     write_tools_enabled: bool = True,
     image_input_enabled: bool = False,
-) -> Agent[ChatDataRuntime, Any]:
-    """Register the allowlisted data tools onto ``agent`` (build-time only).
+    chat_context: bool = True,
+) -> None:
+    """Register the allowlisted data tools onto the agent or standalone toolset (build-time only).
 
     Web search is not a function tool: :func:`app.agent.build_agent` attaches
     the provider's hosted search as a capability when the session turns it on
@@ -4149,60 +4176,60 @@ def register_data_tools(
     in every build (#0346); their implementations and contracts are retained.
     """
     backend = sandbox_backend_of(compute_enabled, sandbox_backend)
-    agent.tool(list_accounts)
-    agent.tool(get_account)
+    target.tool(list_accounts)
+    target.tool(get_account)
     if query_financial_data_enabled:
-        agent.tool(query_financial_data)
-    agent.tool(list_recurring)
-    agent.tool(read_forecast)
+        target.tool(query_financial_data)
+    target.tool(list_recurring)
+    target.tool(read_forecast)
     # Inline and small, so it needs no sandbox (#0307).
-    agent.tool(read_budget)
-    agent.tool(list_labels)
+    target.tool(read_budget)
+    target.tool(list_labels)
     from app.report_tools import report_check, report_edit, report_read, report_write
 
-    agent.tool(report_write)
-    agent.tool(report_read)
-    agent.tool(report_edit)
-    agent.tool(report_check)
+    target.tool(report_write)
+    target.tool(report_read)
+    target.tool(report_edit)
+    target.tool(report_check)
     # PROTECTED_WRITE_TOOL_NAMES — omitted entirely from a ReadOnly build.
     if write_tools_enabled:
-        agent.tool(create_ledger_entry)
-        agent.tool(update_ledger_entry)
-        agent.tool(delete_ledger_entry)
-        agent.tool(create_recurring)
-        agent.tool(update_recurring)
-        agent.tool(enter_recurring)
-        agent.tool(skip_recurring)
-        agent.tool(set_occurrence_amounts)
-        agent.tool(soft_delete_recurring)
-        agent.tool(create_payee)
-        agent.tool(create_label)
-        agent.tool(delete_label)
-        agent.tool(create_labels)
-        agent.tool(set_labels_batch)
-    agent.tool(sandbox_capabilities)
-    agent.tool(list_dir)
-    agent.tool(read_file)
-    agent.tool(write_file)
-    agent.tool(run_python if backend == "pyodide" else run_bash_cmd)
+        target.tool(create_ledger_entry)
+        target.tool(update_ledger_entry)
+        target.tool(delete_ledger_entry)
+        target.tool(create_recurring)
+        target.tool(update_recurring)
+        target.tool(enter_recurring)
+        target.tool(skip_recurring)
+        target.tool(set_occurrence_amounts)
+        target.tool(soft_delete_recurring)
+        target.tool(create_payee)
+        target.tool(create_label)
+        target.tool(delete_label)
+        target.tool(create_labels)
+        target.tool(set_labels_batch)
+    target.tool(sandbox_capabilities)
+    target.tool(list_dir)
+    target.tool(read_file)
+    target.tool(write_file)
+    target.tool(run_python if backend == "pyodide" else run_bash_cmd)
     # Only for a model known to accept images (#0416); unknown means no.
-    if image_input_enabled:
-        agent.tool(view_image)
+    if chat_context and image_input_enabled:
+        target.tool(view_image)
     # Importing is unavailable to a ReadOnly user, so its build has no handoff.
-    if write_tools_enabled:
-        agent.tool(open_import)
+    if chat_context and write_tools_enabled:
+        target.tool(open_import)
+    toolset = _registered_toolset(target)
     _apply_model_parameter_contracts(
-        agent,
+        toolset,
         omitted=DISABLED_MEMORY_TOOL_NAMES
-        | (frozenset() if write_tools_enabled else PROTECTED_WRITE_TOOL_NAMES),
+        | (frozenset() if write_tools_enabled else PROTECTED_WRITE_TOOL_NAMES)
+        | (frozenset() if chat_context else frozenset({"open_import", "view_image"})),
     )
-    if hasattr(agent, "_function_toolset"):
-        _apply_backend_descriptions(agent, backend)
-    return agent
+    _apply_backend_descriptions(toolset, backend)
 
 
 def _apply_model_parameter_contracts(
-    agent: Agent[ChatDataRuntime, Any],
+    toolset: Any,
     *,
     allow_subset: bool = False,
     omitted: frozenset[str] = frozenset(),
@@ -4215,7 +4242,6 @@ def _apply_model_parameter_contracts(
     out deliberately (the ReadOnly build's financial-write tools), so the check
     stays closed over everything that build *did* register.
     """
-    toolset = getattr(agent, "_function_toolset", None)
     tools = getattr(toolset, "tools", None) if toolset is not None else None
     if not isinstance(tools, dict):
         raise RuntimeError("registered agent tools do not expose function schemas")

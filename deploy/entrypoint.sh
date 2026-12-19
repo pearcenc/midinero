@@ -28,4 +28,5 @@ fi
 # MIDINERO_HOST=0.0.0.0 because a container's own namespace is where it must
 # listen; whoever runs it says where the perimeter is.
 echo "> starting midinero"
+export MIDINERO_CONTAINER=1
 exec python -m app.serve

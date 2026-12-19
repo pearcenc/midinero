@@ -96,6 +96,11 @@ async def _finish(
 async def _feedback(
     ctx: RunContext[ChatDataRuntime], revision: int, *, wait: bool
 ) -> dict[str, object]:
+    if ctx.deps.mcp:
+        return {
+            **report_protocol.render_for_model("not_rendered", None),
+            "meaning": "MCP runs static report checks. Browser render feedback is unavailable.",
+        }
     future = reports.render_broker.expect(ctx.deps.session_id, revision)
     try:
         async with ctx.deps.session_factory() as session:
@@ -143,6 +148,7 @@ async def _store(
             content=content,
             manifest=reports.load_manifest(ctx.deps.settings.static_dir),
             turn_id=ctx.deps.turn_id,
+            mcp=ctx.deps.mcp,
         )
         await session.commit()
         revision, size = stored.revision, stored.bytes
@@ -253,10 +259,12 @@ async def report_read(
     try:
         async with ctx.deps.session_factory() as session:
             stored = (
-                await reports.current_revision(session, ctx.deps.session_id)
+                await reports.current_revision(
+                    session, ctx.deps.session_id, mcp=ctx.deps.mcp
+                )
                 if revision is None
                 else await repo.get_session_report_revision(
-                    session, ctx.deps.session_id, revision
+                    session, ctx.deps.session_id, revision, mcp=ctx.deps.mcp
                 )
             )
         result = (
@@ -314,7 +322,9 @@ async def report_edit(
     call_id = await _start(ctx, "report_edit", args)
     try:
         async with ctx.deps.session_factory() as session:
-            stored = await reports.current_revision(session, ctx.deps.session_id)
+            stored = await reports.current_revision(
+                session, ctx.deps.session_id, mcp=ctx.deps.mcp
+            )
         if stored is None or stored.revision != expected_revision:
             raise reports.ReportConflict(
                 "Report revision changed; read the current report"
@@ -353,10 +363,12 @@ async def report_check(
     try:
         async with ctx.deps.session_factory() as session:
             stored = (
-                await reports.current_revision(session, ctx.deps.session_id)
+                await reports.current_revision(
+                    session, ctx.deps.session_id, mcp=ctx.deps.mcp
+                )
                 if revision is None
                 else await repo.get_session_report_revision(
-                    session, ctx.deps.session_id, revision
+                    session, ctx.deps.session_id, revision, mcp=ctx.deps.mcp
                 )
             )
         if stored is None:

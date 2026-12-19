@@ -18,6 +18,7 @@ routes: "route — app/api/*.py (HTTP only, no business logic)" {
 }
 
 main: "app/main.py\nrouter mounting, lifespan, /health (incl. agent_sql)"
+mcp: "app/mcp_server.py — container /mcp\nStreamable HTTP, bearer and Origin checks\nclient form elicitation"
 desktop_auth: "app/desktop_auth.py\ndesktop-only per-launch token gate\nGeneral: token required (default), localhost port 0 (automatic)"
 
 spa: "app/spa.py — the built frontend, mounted LAST\nonly when MIDINERO_STATIC_DIR is set\nSPA fallback (200 index.html); reserved API prefixes keep their 404\noutside enforce_read_only: a Mount is not a path operation"
@@ -48,7 +49,7 @@ pg: "SQLite — one file (#0303)" {
 
 chat: "AI chat agent (see docs/ai-chat.md)" {
   atools: "app/agent_tools.py\nDATA_TOOL_ALLOWLIST — route-equivalent\nfor the model; reuses services + schemas"
-  gate: "tool_safety -> safety_judge -> chat_grant\n(human approval on every write)"
+  gate: "tool_safety -> optional chat safety judge -> chat_grant\n(chat approval card or MCP client form)"
   sqlq: "app/sql_query.py\nOWN sqlite3 connection to the same file\nmode=ro + query_only + authorizer\nstatement/lock/row/byte bounds"
 }
 
@@ -70,6 +71,8 @@ settings_row: "application_settings singleton (per file)\nquery_financial_data_e
 fe.stores -> desktop_auth: "HTTP / SSE; mask held in memory"
 desktop_auth -> routes
 desktop_auth -> spa: "static files are gated too"
+main -> mcp: "when enabled"
+mcp -> chat.atools: "shared tool registration and runtime"
 main -> spa: "registered after every router"
 spa -> fe: "serves the built bundle (pnpm build → frontend/dist)"
 routes -> main
@@ -84,7 +87,7 @@ chat.gate -> svc: "only on approval"
 chat.atools -> chat.sqlq: "query_financial_data"
 chat.sqlq -> pg.rep: "read-only connection + reporting authorizer"
 pg.rep -> pg.public: "views read from"
-chat.atools -> out.tav
+chat -> out.tav: "provider-native search"
 chat.atools -> out.pyv: "pyvisor"
 chat.atools -> out.local: "pyodide"
 settings_row -> chat.atools

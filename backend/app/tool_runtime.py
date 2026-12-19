@@ -19,8 +19,13 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import sandbox
 from app.chat_grant import ChatTurnAborted, PendingApprovalBroker
+from app.chat_uploads import UPLOADS
 from app.config import Settings
+from app.db import SessionFactory
+from app.models import ChatSession
+from app.pyvisor_client import PyvisorClient, compute_session_id
 from app.sql_query import execute_financial_query
 
 # A single outbound SSE frame. Tools push these into the outbox; ``event_stream``
@@ -228,6 +233,7 @@ class ChatDataRuntime:
     # The backend's copy of this chat's uploads (#0413), which ``view_image``
     # reads whichever sandbox is active (#0416). ``None`` with no database file.
     uploads_dir: Path | None = None
+    mcp: bool = False
     # Shorthand for a Pyvisor-shaped client (``run(session_id, command,
     # timeout)``) and its session id: when set, and ``sandbox`` is not,
     # ``__post_init__`` wraps them in an :class:`app.sandbox.PyvisorSandbox`.
@@ -302,3 +308,75 @@ class ChatDataRuntime:
             raise ChatTurnAborted(
                 "user_cancelled", "This chat turn was cancelled before completion."
             )
+
+
+def build_data_runtime(
+    chat_session: ChatSession,
+    *,
+    settings_: Settings,
+    outbox: Outbox,
+    approvals: PendingApprovalBroker,
+    audit: AuditWriter,
+    sandbox_backend: str | None = None,
+    compute_client_factory: Callable[[Settings], object | None] | None = None,
+    pyvisor_session_id_override: str | None = None,
+    turn_id: int | None = None,
+    mcp: bool = False,
+) -> ChatDataRuntime:
+    """Build the data-tool runtime for a chat turn or MCP call.
+
+    ``sandbox_backend`` is the turn's effective backend (#0398); omitted, it is
+    ``pyvisor`` when ``pyvisor_base_url`` is set and ``pyodide`` otherwise. For
+    Pyvisor, ``compute_client_factory`` (defaults to the real
+    :class:`app.pyvisor_client.PyvisorClient`) and ``pyvisor_session_id_override``
+    (defaults to ``compute_session_id(chat_session.uid)``) are test seams. For
+    Pyodide the sandbox is the owner's local folder (#0399). MCP uses its own
+    namespace on either backend and has no chat uploads.
+    """
+    backend = (
+        sandbox_backend
+        if sandbox_backend is not None
+        else ("pyvisor" if settings_.pyvisor_base_url else "pyodide")
+    )
+    compute_client: object | None = None
+    local: object | None = None
+    if backend == "pyvisor":
+        if compute_client_factory is not None:
+            compute_client = compute_client_factory(settings_)
+        else:
+            compute_client = PyvisorClient(
+                settings_.pyvisor_base_url,
+                poll_deadline=settings_.pyvisor_poll_timeout_seconds,
+            )
+    else:
+        local = sandbox.local_sandbox(settings_, chat_session.uid, mcp=mcp)
+    folder = (
+        sandbox.session_folder(settings_, chat_session.uid)
+        if not mcp and getattr(settings_, "database_url", None)
+        else None
+    )
+    pyvisor_session_id = (
+        pyvisor_session_id_override
+        if pyvisor_session_id_override is not None
+        else f"mcp-{chat_session.uid.hex}"
+        if mcp
+        else compute_session_id(chat_session.uid)
+    )
+    return ChatDataRuntime(
+        session_factory=SessionFactory,
+        settings=settings_,
+        session_id=chat_session.id,
+        turn_id=turn_id,
+        pyvisor_session_id=pyvisor_session_id,
+        approvals=approvals,
+        outbox=outbox,
+        audit=audit,
+        search_enabled=chat_session.search_enabled,
+        sandbox_backend=backend,
+        sandbox=local,
+        mcp=mcp,
+        uploads_dir=folder / UPLOADS if folder is not None else None,
+        # Pyvisor: ChatDataRuntime wraps the client in a PyvisorSandbox.
+        compute_enabled=backend == "pyvisor",
+        compute_client=compute_client,
+    )

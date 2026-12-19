@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import math
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 
@@ -118,7 +119,13 @@ class PendingApprovalBroker:
     after that deadline (used by tests and any non-default configuration).
     """
 
-    def __init__(self, *, timeout_seconds: float | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        timeout_seconds: float | None = None,
+        request_decision: Callable[[ApprovalProposal], Awaitable[str]] | None = None,
+    ) -> None:
+        self._request_decision = request_decision
         self.timeout_seconds = timeout_seconds
         self._grants: dict[str, _PendingGrant] = {}
         self._loop = asyncio.get_running_loop()
@@ -153,17 +160,15 @@ class PendingApprovalBroker:
         grant = self._grants.get(grant_id)
         if grant is None:
             return "timeout"
-        if self.timeout_seconds is None:
-            try:
-                return await grant.future
-            finally:
-                self._grants.pop(grant_id, None)
-        remaining = grant.expiry - self._loop.time()
-        if remaining <= 0:
-            grant.future.set_result("timeout")
-            remaining = 0.0
         try:
-            return await asyncio.wait_for(grant.future, timeout=remaining)
+            if self._request_decision is not None:
+                self.resolve(grant_id, await self._request_decision(grant.proposal))
+            if self.timeout_seconds is None:
+                return await grant.future
+            remaining = grant.expiry - self._loop.time()
+            if remaining <= 0 and not grant.future.done():
+                grant.future.set_result("timeout")
+            return await asyncio.wait_for(grant.future, timeout=max(0.0, remaining))
         except TimeoutError:
             return "timeout"
         finally:

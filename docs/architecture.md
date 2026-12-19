@@ -1569,6 +1569,18 @@ An unidentified request resolves to `Admin`, and what makes that safe is that
 nothing off this host can open a socket to the port. Desktop launches additionally
 require a per-launch access token by default (#0389).
 
+### Container MCP access (#0480)
+
+The image entrypoint marks the container launch. When `MIDINERO_MCP_ENABLED=1`,
+`app/main.py` mounts the exact `/mcp` path and starts the SDK session manager in
+the same uvicorn lifespan. `app/mcp_server.py` checks a separate bearer read at
+startup from `MIDINERO_MCP_TOKEN_FILE` and refuses any request carrying Origin.
+The credential lives outside app-wide settings, the database and configuration
+responses. The deployment perimeter still protects the regular API and SPA.
+The [operator setup](../README.md#container-mcp-server-0480) covers proxy and
+native-client configuration. [AI Chat](ai-chat.md#container-mcp-0480) covers the
+shared tool runtime and client confirmation.
+
 ### Desktop localhost access
 
 Electron generates a fresh 256-bit random token for every backend it starts,
@@ -1792,7 +1804,7 @@ flag typed by hand can disagree with what was validated, and a setting cannot.
 > one, it must strip the inbound headers before forwarding, or the header stops
 > meaning "the proxy said so" and starts meaning "somebody typed it".
 
-This is **authorization only**: there is no authentication, login page, user
+The browser role model has no login page, user
 model, per-user data scoping, action attribution, sharing, or third role.
 
 ## Derivation functions

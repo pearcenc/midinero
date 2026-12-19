@@ -50,6 +50,7 @@ RESERVED_PREFIXES: Final = (
     "/api",
     "/report-runtime",
     "/health",
+    "/mcp",
     "/test-support",
     "/openapi.json",
     "/docs",

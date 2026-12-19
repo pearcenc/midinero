@@ -6,7 +6,7 @@ start: "I need to read or write persisted data" { shape: oval }
 who: "who is asking?" { shape: diamond }
 
 http: "an HTTP request from the app UI"
-agentq: "the AI chat agent"
+agentq: "the AI chat agent or MCP client"
 
 route: "route (app/api/*.py)\nparse the request, call a service, render the response"
 desktop_auth: "desktop_auth.py — desktop HTTP only\nper-launch token required by default\nGeneral may explicitly allow tokenless localhost access"
@@ -26,7 +26,7 @@ pgpub: "SQLite — one file (#0303)\nread/write through app/db.py" { shape: cyli
 
 mutate: "is it a mutation?" { shape: diamond }
 tool: "domain agent tool (app/agent_tools.py)\nallowlisted; reuses services + schemas"
-gate: "tool_safety -> safety_judge ->\napproval card -> human decision" { shape: diamond }
+gate: "tool_safety -> safety_judge ->\nchat card or MCP client elicitation" { shape: diamond }
 noop: "nothing is written" { shape: oval }
 
 analyse: "ordinary filtering, joins, grouping,\nor exact arithmetic over financial rows?" { shape: diamond }

@@ -128,17 +128,21 @@ def workspace_root(settings: Settings) -> Path | None:
     return database.parent / f"{database.name.removesuffix('.db')}-sandbox"
 
 
-def session_folder(settings: Settings, chat_uid: uuid.UUID | str) -> Path | None:
+def session_folder(
+    settings: Settings, chat_uid: uuid.UUID | str, *, mcp: bool = False
+) -> Path | None:
     root = workspace_root(settings)
     if root is None:
         return None
     key = chat_uid.hex if isinstance(chat_uid, uuid.UUID) else uuid.UUID(chat_uid).hex
-    return root / key
+    return root / (f"mcp-{key}" if mcp else key)
 
 
-def delete_session_folder(settings: Settings, chat_uid: uuid.UUID | str) -> None:
+def delete_session_folder(
+    settings: Settings, chat_uid: uuid.UUID | str, *, mcp: bool = False
+) -> None:
     """Remove one chat's folder (deleting the chat deletes its sandbox)."""
-    folder = session_folder(settings, chat_uid)
+    folder = session_folder(settings, chat_uid, mcp=mcp)
     if folder is not None and folder.is_dir():
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -737,8 +741,10 @@ class LocalSandbox:
         return notes, sorted([*changed, *deleted])
 
 
-def local_sandbox(settings: Settings, chat_uid: uuid.UUID | str) -> LocalSandbox | None:
-    folder = session_folder(settings, chat_uid)
+def local_sandbox(
+    settings: Settings, chat_uid: uuid.UUID | str, *, mcp: bool = False
+) -> LocalSandbox | None:
+    folder = session_folder(settings, chat_uid, mcp=mcp)
     if folder is None:
         return None
     return LocalSandbox(

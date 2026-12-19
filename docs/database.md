@@ -330,6 +330,21 @@ partial names then end in `.test.db`. The test runners and
 Backups are plaintext, owner-only, and hold only the database file: not the
 settings file, not chat uploads.
 
+## MCP tool context (#0480)
+
+`chat_sessions.mcp` distinguishes MCP audit and report owners from browser
+chats. Ordinary chat, upload and report routes exclude these rows. Each MCP
+tool audit uses the existing `chat_tool_calls` table and links to its own MCP
+session row. Reports use the same revision store, scoped to that owner. The
+reporting SQL authorizer keeps both chat and MCP bookkeeping outside its
+curated financial views. Downgrading past `0033` requires a backup once an MCP
+session owns audit records.
+
+The local MCP sandbox uses `<database stem>-sandbox/mcp-<uuid>/`. Ordinary
+chat folders use `<database stem>-sandbox/<uuid>/`. MCP never mounts chat
+uploads. Read-only financial SQL and finance writes still use the existing
+connection and repository paths.
+
 ## The migration path
 
 `backend/alembic/versions/` starts from **one baseline**, `0001_baseline`,
@@ -363,6 +378,7 @@ docstring states its data rules in full; in brief:
 | `0030` | the partial unique index `uq_link_occurrence_proposed`, at most one `proposed` link per occurrence: each keeps the latest `manual` proposal or else the earliest, and the others become `superseded`, so Unmatch can still offer them again (#0440) |
 | `0031_remove_amazon_import` | drops the six `amazon_*` and four `purchase_classification_*` tables with their rows, and the saved layouts of the Amazon grids; labels already applied stay on their ledger entries. Downgrade is refused, because the rows cannot be reconstructed |
 | `0032_one_money_import` | singleton import record and backfill from `mny:` ledger FITIDs; records unknown historical filenames/summaries explicitly, and refuses downgrade |
+| `0033_mcp_tool_context` | identifies MCP audit and report owners in `chat_sessions`; existing sessions remain browser chats |
 
 Before `0028` runs, `app.migrate` creates a missing settings file and, unless
 `MIDINERO_SETTINGS_COPY=0`, copies the app-wide columns of the database it is

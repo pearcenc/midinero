@@ -9,9 +9,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 
 from fastapi import Depends, FastAPI
+from starlette.routing import Route
 
 from app import (
     clock,
@@ -49,6 +50,7 @@ from app.authz import IdentityMiddleware, enforce_read_only, read_safe
 from app.config import settings
 from app.db import SessionFactory, db_ok, engine, refresh_session_timezone
 from app.desktop_auth import DesktopAuthMiddleware
+from app.mcp_server import container_endpoint
 from app.runtime_settings import RuntimeSettingsMiddleware
 from app.spa import SinglePageApp
 from app.sql_query import (
@@ -106,7 +108,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         else None
     )
     try:
-        async with _serving():
+        async with AsyncExitStack() as stack:
+            await stack.enter_async_context(_serving())
+            if mcp_endpoint is not None:
+                await stack.enter_async_context(mcp_endpoint.run())
             yield
     finally:
         if lock is not None:
@@ -206,6 +211,13 @@ app.include_router(labels.router)
 app.include_router(recurring.router)
 app.include_router(reports.router)
 app.include_router(settings_api.router)
+
+mcp_endpoint = container_endpoint(settings)
+if mcp_endpoint is not None:
+    app.router.routes.append(
+        Route("/mcp", mcp_endpoint, methods=["GET", "POST", "DELETE"])
+    )
+
 
 # Mount browser test helpers only during a test-mode boot.
 if settings.test_mode:
