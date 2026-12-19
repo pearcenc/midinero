@@ -35,6 +35,7 @@ POLL_SECONDS = 0.75
 HEARTBEAT_SECONDS = 15
 # Also bounds the drain of servers launched directly through the uvicorn CLI.
 LEASE_SECONDS = 30
+CATCH_UP_SECONDS = 0.2
 
 
 def _stamp(path: Path) -> tuple[int, int, int, int, int] | None:
@@ -127,6 +128,8 @@ class LiveUpdates:
         self.changed = asyncio.Event()
         self.ready = asyncio.Event()
         self.stopped = asyncio.Event()
+        self.sample_requested = asyncio.Event()
+        self.next_sample = asyncio.Event()
 
     @property
     def revision(self) -> str:
@@ -135,6 +138,15 @@ class LiveUpdates:
     def close(self) -> None:
         self.stopped.set()
         self.changed.set()
+        self.sample_requested.set()
+        self.next_sample.set()
+
+    async def catch_up(self) -> None:
+        """Let concurrent subscribers share a fresh baseline before their reads."""
+        sample = self.next_sample
+        self.sample_requested.set()
+        with suppress(TimeoutError):
+            await asyncio.wait_for(sample.wait(), CATCH_UP_SECONDS)
 
     def _publish(self, *, data: bool, runtime: bool) -> None:
         if data or runtime:
@@ -153,6 +165,9 @@ class LiveUpdates:
         identity = database_stamp[:2] if database_stamp is not None else None
         try:
             while not self.stopped.is_set():
+                sample = self.next_sample
+                self.next_sample = asyncio.Event()
+                self.sample_requested.clear()
                 data_changed = False
                 runtime_changed = False
                 try:
@@ -198,8 +213,9 @@ class LiveUpdates:
                 )
                 last_day = day
                 self.ready.set()
+                sample.set()
                 with suppress(TimeoutError):
-                    await asyncio.wait_for(self.stopped.wait(), POLL_SECONDS)
+                    await asyncio.wait_for(self.sample_requested.wait(), POLL_SECONDS)
         finally:
             self.ready.set()
             self.close()
@@ -239,6 +255,7 @@ async def stream_updates(request: Request) -> StreamingResponse:
     """Subscribe using the same request authentication as other UI reads."""
     updates: LiveUpdates = request.app.state.live_updates
     require_token = getattr(request.state, "desktop_without_token", False)
+    await updates.catch_up()
     return StreamingResponse(
         updates.frames(require_token=require_token),
         media_type="text/event-stream",

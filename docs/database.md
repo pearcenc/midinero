@@ -235,9 +235,10 @@ answer, not a trigram index.
 `app/live_updates.py` holds one observer connection from the application engine
 for the lifetime of the backend. It samples SQLite's `PRAGMA main.data_version`
 about every 750 ms and compares values on that same connection. Each sample
-ends its transaction. The result covers committed writes from any other
-connection, including a background job or an import using a repository
-directly. Pure reads and rolled-back writes leave the revision unchanged. The
+ends its transaction. New subscribers can wake the shared observer for a
+fresh baseline before their initial reads. The result covers committed writes
+from any other connection, including a background job or an import using a
+repository directly. Pure reads and rolled-back writes leave the revision unchanged. The
 observer establishes a fresh baseline and invalidates clients after connection
 loss. A new backend starts a new epoch after a database switch, restart or
 restore. Supported switches occur with the old backend stopped. Unexpected
