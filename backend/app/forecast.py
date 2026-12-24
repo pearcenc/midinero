@@ -30,7 +30,7 @@ from __future__ import annotations
 import calendar
 import datetime
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
 from app.cadence import add_months
@@ -310,7 +310,9 @@ def daily_balances(
         by_date[txn.projection_date] = (
             by_date.get(txn.projection_date, Decimal("0")) + txn.amount
         )
-    running = account.current_balance
+    running = account.current_balance + sum(
+        (amount for date, amount in by_date.items() if date < start), Decimal("0")
+    )
     out: list[DailyPoint] = []
     day = start
     while day <= end:
@@ -438,6 +440,7 @@ def build_forecast(
     payoffs: list[ProjectedTxn] | None = None,
     *,
     today: datetime.date,
+    payoffs_today: bool = False,
 ) -> ForecastResult:
     """Compose the whole forecast from the pure pieces.
 
@@ -450,6 +453,7 @@ def build_forecast(
     daily series starts at $0 and steps DOWN by each payment to the amount owed).
     Recurring occurrences, overdue pending occurrences, register transactions,
     and payoffs are gathered by projection date, original due date, then item.
+    With ``payoffs_today``, payoffs land today and carry into later spans.
     Each account gets its daily series from its own transactions. Account
     series are returned in the order given; the router owns display ordering.
     """
@@ -457,11 +461,11 @@ def build_forecast(
     for s in series:
         transactions.extend(project_transactions(s, start, end, today=today))
     transactions.extend(project_register(register, start, end))
-    if payoffs:
-        # Synthetic credit-card payoff payments only land in the span (same rule
-        # as register transactions): a payoff due outside [start, end] must not
-        # appear as a grid row, and the card's daily series steps only on the
-        # due dates it contains.
+    if payoffs_today:
+        transactions.extend(
+            replace(t, due_date=today, projection_date=today) for t in payoffs or []
+        )
+    elif payoffs:
         transactions.extend(t for t in payoffs if start <= t.due_date <= end)
     transactions.sort(key=lambda t: (t.projection_date, t.due_date, t.item_id))
     series_out: list[AccountSeries] = []
@@ -479,6 +483,6 @@ def build_forecast(
     return ForecastResult(
         span_start=start,
         span_end=end,
-        transactions=transactions,
+        transactions=[t for t in transactions if start <= t.projection_date <= end],
         accounts=series_out,
     )

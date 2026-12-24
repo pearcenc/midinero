@@ -11,7 +11,9 @@ import type { ForecastResponse } from './types'
 export async function getForecast(
   start: string,
   end: string,
+  payoffsToday = false,
 ): Promise<ForecastResponse> {
   const params = new URLSearchParams({ start, end })
+  if (payoffsToday) params.set('payoffs_today', 'true')
   return request(`/api/forecast?${params.toString()}`)
 }

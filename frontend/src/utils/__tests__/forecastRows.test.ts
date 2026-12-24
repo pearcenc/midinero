@@ -75,6 +75,18 @@ describe('forecast running balances', () => {
     expect(() => signedCentsOf('invalid')).toThrow('Invalid money amount')
     expect(decimalFromCents(-1n)).toBe('-0.01')
   })
+  it('includes a card payoff from before the first visible day in the running balance', () => {
+    const [bank, card] = accounts
+    const rows = forecastRows(
+      [tx(1, '2026-03-01', '-0.10')],
+      [
+        { ...bank, daily: [{ date: '2026-03-01', balance: '0.20' }] },
+        { ...card, daily: [{ date: '2026-03-01', balance: '-1.01' }] },
+      ],
+      [1, 2],
+    )
+    expect(rows.map((r) => r.balanceCents)).toEqual([-81n])
+  })
 })
 
 it('orders same-day rows by item id independently of API array order', () => {

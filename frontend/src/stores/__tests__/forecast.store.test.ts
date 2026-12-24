@@ -60,7 +60,7 @@ describe('forecast store', () => {
     const store = useForecastStore()
     store.loading = true
     await store.load('2026-03-01', '2026-03-03')
-    expect(getForecast).toHaveBeenCalledWith('2026-03-01', '2026-03-03')
+    expect(getForecast).toHaveBeenCalledWith('2026-03-01', '2026-03-03', false)
     expect(store.span).toEqual(response.span)
     expect(store.transactions).toHaveLength(1)
     expect(store.accounts).toHaveLength(2)

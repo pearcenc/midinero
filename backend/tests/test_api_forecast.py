@@ -230,6 +230,29 @@ async def test_get_forecast_credit_two_payoff(monkeypatch) -> None:
     # The card line starts at $0 before the first payment lands.
     assert Decimal(card.daily[0].balance) == Decimal("0")
 
+    # Both payoffs move to today even when their due dates are outside the span.
+    immediate = await forecast_api.get_forecast(
+        start=today - timedelta(days=1),
+        end=today,
+        session=_Session(),
+        payoffs_today=True,
+    )
+    new_payoffs = [t for t in immediate.transactions if t.kind == "credit_payment"]
+    assert {t.item_id: t.amount for t in new_payoffs} == {
+        t.item_id: t.amount for t in pays
+    }
+    assert all(t.due_date == t.projection_date == today for t in new_payoffs)
+    card = next(a for a in immediate.accounts if a.account_id == 7)
+    assert [Decimal(p.balance) for p in card.daily] == [Decimal("0"), Decimal("-1000")]
+
+    tomorrow = today + timedelta(days=1)
+    later = await forecast_api.get_forecast(
+        start=tomorrow, end=tomorrow, session=_Session(), payoffs_today=True
+    )
+    assert not any(t.kind == "credit_payment" for t in later.transactions)
+    card = next(a for a in later.accounts if a.account_id == 7)
+    assert Decimal(card.daily[0].balance) == Decimal("-1000")
+
 
 async def test_get_forecast_credit_non_negative_statement_balance_is_flat(
     monkeypatch,
