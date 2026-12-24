@@ -17,11 +17,28 @@ export function forecastRows(
   const selected = new Set(selectedAccountIds)
   const series = new Set(hiddenSeries)
   const occurrences = new Set(hiddenOccurrences)
-  let balance = accounts
-    .filter((a) => selected.has(a.account_id))
-    .reduce((sum, a) => sum + signedCentsOf(a.current_balance), 0n)
-  return transactions
-    .filter((t) => selected.has(t.account_id))
+  const selectedAccounts = accounts.filter((a) => selected.has(a.account_id))
+  const selectedTransactions = transactions.filter((t) => selected.has(t.account_id))
+  const firstDay = selectedAccounts.find((a) => a.daily.length)?.daily[0].date
+  const firstDayAmounts = new Map<number, bigint>()
+  for (const t of selectedTransactions) {
+    if (t.projection_date !== firstDay) continue
+    firstDayAmounts.set(
+      t.account_id,
+      (firstDayAmounts.get(t.account_id) ?? 0n) + signedCentsOf(t.amount),
+    )
+  }
+  // Back out first-day rows to retain any payoffs before the visible span.
+  let balance = selectedAccounts.reduce((sum, account) => {
+    const firstPoint = account.daily[0]
+    if (!firstPoint) return sum + signedCentsOf(account.current_balance)
+    return (
+      sum +
+      signedCentsOf(firstPoint.balance) -
+      (firstDayAmounts.get(account.account_id) ?? 0n)
+    )
+  }, 0n)
+  return selectedTransactions
     .sort(
       (a, b) =>
         a.projection_date.localeCompare(b.projection_date) ||

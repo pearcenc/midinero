@@ -151,7 +151,7 @@ describe('ForecastView', () => {
     const today = new Date()
     const end = new Date(today)
     end.setDate(end.getDate() + 89)
-    expect(getForecast).toHaveBeenCalledWith(iso(today), iso(end))
+    expect(getForecast).toHaveBeenCalledWith(iso(today), iso(end), false)
 
     expect(wrapper.find('[data-test="forecast-chart"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="forecast-grid"]').exists()).toBe(true)
@@ -208,7 +208,7 @@ describe('ForecastView', () => {
       const today = new Date()
       const end = new Date(today)
       end.setDate(end.getDate() + 89)
-      expect(getForecast).toHaveBeenCalledWith(iso(today), iso(end))
+      expect(getForecast).toHaveBeenCalledWith(iso(today), iso(end), false)
     })
 
     it('year to date refetches Jan 1 through today', async () => {
@@ -224,6 +224,7 @@ describe('ForecastView', () => {
       expect(getForecast).toHaveBeenLastCalledWith(
         iso(new Date(now.getFullYear(), 0, 1)),
         iso(now),
+        false,
       )
     })
 
@@ -244,7 +245,7 @@ describe('ForecastView', () => {
       await end.trigger('change')
       await flushPromises()
 
-      expect(getForecast).toHaveBeenLastCalledWith('2026-05-01', '2026-08-01')
+      expect(getForecast).toHaveBeenLastCalledWith('2026-05-01', '2026-08-01', false)
     })
   })
 
@@ -324,6 +325,32 @@ describe('ForecastView', () => {
       await flushPromises()
       expect(chart.props('selectedAccountIds')).toEqual([1, 2])
       expect(grid.props('transactions')).toContainEqual(payoff)
+
+      const payoffToggle = wrapper.get('[data-test="credit-payoffs-today"]')
+      const checkbox = payoffToggle.get('input')
+      expect(checkbox.element.checked).toBe(false)
+      expect(payoffToggle.text()).toMatch(/^\(\s*Cash net of credit card debt\)$/)
+      await checkbox.setValue(true)
+      await flushPromises()
+      expect(getForecast).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.any(String),
+        true,
+      )
+      await wrapper.get('[data-test="span-30"]').trigger('click')
+      await flushPromises()
+      expect(getForecast).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.any(String),
+        true,
+      )
+      await checkbox.setValue(false)
+      await flushPromises()
+      expect(getForecast).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.any(String),
+        false,
+      )
     })
   })
 

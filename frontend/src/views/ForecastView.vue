@@ -4,10 +4,8 @@
  *
  * Loads one projection from the forecast store for the chosen date span and
  * renders the chart (#0029) on top and the grid (#0030) below, then refreshes
- * both after a skip. This view owns the three display-time controls that reuse
- * that single projection: the date-span presets (#0031), the account on/off
- * toggles (#0032) and row hiding (#0033) — none of which require a refetch
- * except a span change (the server re-projects daily balances across the span).
+ * both after a skip. The span and payoff timing select a server projection.
+ * Account toggles (#0032) and row hiding (#0033) filter it locally.
  */
 import { LineChart } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
@@ -43,13 +41,15 @@ const error = ref<string | null>(null)
 const preset = ref<SpanPreset>('90')
 const fallback = forecastSpan('90', new Date())
 const customRange = ref<ForecastSpanRange>(fallback)
+const payoffsToday = ref(false)
 
 async function reload(passive = false): Promise<void | false> {
   error.value = null
   try {
     const range = forecastSpan(preset.value, new Date(), customRange.value)
-    await store.load(range.start, range.end, passive)
+    await store.load(range.start, range.end, passive, payoffsToday.value)
   } catch (err) {
+    payoffsToday.value = store.appliedPayoffsToday
     error.value = err instanceof Error ? err.message : String(err)
     return false
   }
@@ -177,7 +177,7 @@ async function confirmSkip(mode: RecurringSkipMode) {
       <p v-if="error" class="error" data-test="forecast-error">{{ error }}</p>
       <p v-if="loading" class="muted" data-test="forecast-loading">Loading forecast…</p>
 
-      <template v-if="loaded && !loading">
+      <template v-if="loaded">
         <div class="account-bar" data-test="forecast-account-bar">
           <div class="date-row">
             <div class="span-presets" data-test="forecast-spans">
@@ -251,9 +251,20 @@ async function confirmSkip(mode: RecurringSkipMode) {
               />
               {{ acc.account_name }}
             </label>
+            <label
+              class="account-toggle payoff-toggle"
+              title="Moves projected credit card payoffs to today."
+              data-test="credit-payoffs-today"
+            >
+              <span aria-hidden="true">(</span>
+              <input v-model="payoffsToday" type="checkbox" @change="reload()" />
+              <span>Cash net of credit card debt<span aria-hidden="true">)</span></span>
+            </label>
           </div>
         </div>
+      </template>
 
+      <template v-if="loaded && !loading">
         <section class="panel chart">
           <ForecastChart
             :accounts="store.effectiveAccounts"
@@ -405,6 +416,15 @@ async function confirmSkip(mode: RecurringSkipMode) {
 /* Slight separation between the BANK ACCOUNTS and CREDIT CARDS toggle groups. */
 .credit-row {
   margin-top: 3px;
+}
+.payoff-toggle {
+  flex: none;
+  gap: 0;
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+.payoff-toggle input {
+  margin-inline-end: 6px;
 }
 .panel {
   background: var(--color-surface);

@@ -28,10 +28,13 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
 @router.get("", response_model=ForecastResponse)
 @read_safe
 async def get_forecast(
-    start: datetime.date, end: datetime.date, session: SessionDep
+    start: datetime.date,
+    end: datetime.date,
+    session: SessionDep,
+    payoffs_today: bool = False,
 ) -> ForecastResponse:
     """Project the schedule into ``[start, end]``, starting at today."""
     try:
-        return await build_forecast(session, start, end)
+        return await build_forecast(session, start, end, payoffs_today=payoffs_today)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

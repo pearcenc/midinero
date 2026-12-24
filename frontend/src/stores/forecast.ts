@@ -30,6 +30,7 @@ export const useForecastStore = defineStore('forecast', () => {
   const accounts = ref<ForecastAccountSeries[]>([])
   const loading = ref(false)
   const loaded = ref(false)
+  const appliedPayoffsToday = ref(false)
 
   // Bank (checking/savings) versus credit-card account series, split for the
   // two toggle groups in the view. Credit cards are off by default (drawn into
@@ -76,16 +77,24 @@ export const useForecastStore = defineStore('forecast', () => {
   }
 
   let loadSequence = 0
-  async function load(start: string, end: string, passive = false): Promise<void> {
+  async function load(
+    start: string,
+    end: string,
+    passive = false,
+    payoffsToday = false,
+  ): Promise<void> {
     const request = ++loadSequence
     if (!passive) loading.value = true
     try {
-      const res = await getForecast(start, end)
+      const res = await getForecast(start, end, payoffsToday)
       if (request !== loadSequence) return
       span.value = res.span
       transactions.value = res.transactions
       accounts.value = res.accounts
+      appliedPayoffsToday.value = payoffsToday
       loaded.value = true
+    } catch (error) {
+      if (request === loadSequence) throw error
     } finally {
       if (request === loadSequence) loading.value = false
     }
@@ -161,6 +170,7 @@ export const useForecastStore = defineStore('forecast', () => {
     creditCards,
     loading,
     loaded,
+    appliedPayoffsToday,
     hiddenSeries,
     hiddenOccurrences,
     isHidden,

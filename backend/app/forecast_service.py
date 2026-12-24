@@ -33,6 +33,8 @@ async def build_forecast(
     start: datetime.date,
     end: datetime.date,
     account_ids: list[int] | None = None,
+    *,
+    payoffs_today: bool = False,
 ) -> ForecastResponse:
     """Project the schedule into ``[start, end]``, starting at today."""
     if end < start:
@@ -196,7 +198,14 @@ async def build_forecast(
             )
 
     result = forecast.build_forecast(
-        series_inputs, register_inputs, account_inputs, start, end, payoffs, today=today
+        series_inputs,
+        register_inputs,
+        account_inputs,
+        start,
+        end,
+        payoffs,
+        today=today,
+        payoffs_today=payoffs_today,
     )
 
     return ForecastResponse(

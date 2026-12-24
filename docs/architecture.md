@@ -1952,6 +1952,13 @@ simplification: the *unscheduled* portion of a payoff still pays the card down
 on the card line without a matching bank drawdown — only payments the user has
 actually entered move a bank account.)
 
+The **Cash net of credit card debt** checkbox requests `payoffs_today=true`
+from `GET /api/forecast`. It moves both modeled payoff dates to the app's
+current day in the chart and grid. Future register payments stay on their
+entered dates and still reduce the modeled amounts. If the requested span starts
+after today, the modeled outflows carry into the opening balance and the grid
+shows only transactions within the span. The checkbox is off by default.
+
 ## The HELOC account
 
 A home-equity line of credit is both a **debt** and a **source of available

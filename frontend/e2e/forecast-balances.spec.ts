@@ -2,6 +2,63 @@ import { applicationToday, expect, test } from './test'
 
 const API = `${process.env.MIDINERO_E2E_API_TARGET ?? 'http://127.0.0.1:8000'}/api`
 
+test('the payoff checkbox stays grouped when the credit cards row wraps', async ({
+  page,
+  request,
+}) => {
+  for (const name of [
+    'Synthetic travel card',
+    'Synthetic rewards card',
+    'Synthetic cash back card',
+  ]) {
+    const response = await request.post(`${API}/accounts`, {
+      data: { name, kind: 'credit' },
+    })
+    expect(response.ok()).toBeTruthy()
+  }
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/forecast')
+  const creditRow = page.locator('.credit-row')
+  const lastCard = creditRow.getByRole('checkbox', { name: 'Synthetic travel card' })
+  const payoff = page.getByTestId('credit-payoffs-today')
+  const checkbox = payoff.getByRole('checkbox', {
+    name: 'Cash net of credit card debt',
+  })
+  await expect(checkbox).toBeVisible()
+  expect(
+    Math.abs((await payoff.boundingBox())!.y - (await lastCard.boundingBox())!.y),
+  ).toBeLessThan(5)
+  const rowBox = (await creditRow.boundingBox())!
+  const payoffBox = (await payoff.boundingBox())!
+  expect(payoffBox.x + payoffBox.width).toBeCloseTo(rowBox.x + rowBox.width)
+
+  await page.setViewportSize({ width: 560, height: 800 })
+  await expect
+    .poll(
+      async () => (await payoff.boundingBox())!.y - (await lastCard.boundingBox())!.y,
+    )
+    .toBeGreaterThan(5)
+  const parts = await payoff.locator(':scope > *').evaluateAll((elements) =>
+    elements.map((element) => {
+      const { top, height } = element.getBoundingClientRect()
+      return top + height / 2
+    }),
+  )
+  expect(Math.max(...parts) - Math.min(...parts)).toBeLessThan(5)
+
+  const immediate = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return (
+      url.pathname === '/api/forecast' &&
+      url.searchParams.get('payoffs_today') === 'true'
+    )
+  })
+  await checkbox.check()
+  expect((await immediate).ok()).toBeTruthy()
+  await expect(checkbox).toBeChecked()
+})
+
 test('overdue rows retain identity and running balances follow selection, hiding and masking', async ({
   page,
   request,
