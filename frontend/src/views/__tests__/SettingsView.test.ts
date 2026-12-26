@@ -16,6 +16,7 @@ import {
   getCodexStatus,
   getModelSources,
   getMcpStatus,
+  listChatMcpServices,
   issueMcpToken,
   createModelEndpoint,
   selectModelSource,
@@ -42,6 +43,7 @@ vi.mock('@/api/settings', () => ({
   cancelCodexLogin: vi.fn(),
   getModelSources: vi.fn(),
   getMcpStatus: vi.fn(),
+  listChatMcpServices: vi.fn(),
   issueMcpToken: vi.fn(),
   createModelEndpoint: vi.fn(),
   updateModelEndpoint: vi.fn(),
@@ -185,7 +187,15 @@ type Wrapper = ReturnType<typeof mountView>
 /** Settings shows one panel at a time (#0196); open the one under test. */
 async function openTab(
   wrapper: Wrapper,
-  key: 'general' | 'models' | 'ai' | 'advanced' | 'imports' | 'labels' | 'system',
+  key:
+    | 'general'
+    | 'models'
+    | 'ai'
+    | 'chat-mcp'
+    | 'advanced'
+    | 'imports'
+    | 'labels'
+    | 'system',
 ) {
   await wrapper.get(`[data-test="settings-tab-${key}"]`).trigger('click')
   await flushPromises()
@@ -203,6 +213,7 @@ describe('SettingsView', () => {
     })
     vi.mocked(listLabels).mockResolvedValue([])
     vi.mocked(getAgentToolSettings).mockResolvedValue(defaultAgentTools)
+    vi.mocked(listChatMcpServices).mockResolvedValue([])
     vi.mocked(getMcpStatus).mockResolvedValue({
       available: false,
       configured: false,
@@ -627,6 +638,7 @@ describe('SettingsView', () => {
       'General',
       'AI Models and API',
       'AI Capabilities',
+      'Chat MCP',
       'AI Advanced',
       'Imports',
       'Labels',
@@ -704,6 +716,7 @@ describe('SettingsView', () => {
       'general',
       'models',
       'ai',
+      'chat-mcp',
       'advanced',
       'imports',
       'labels',

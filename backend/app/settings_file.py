@@ -159,6 +159,15 @@ def _parse_adopted(value: object) -> str | None:
         ) from exc
 
 
+def _parse_chat_mcp(value: object) -> list[dict[str, Any]]:
+    from app.chat_mcp import parse_services
+
+    try:
+        return parse_services(value)
+    except ValueError as exc:
+        raise _invalid("chat_mcp_services", "contains an invalid service") from exc
+
+
 def _same(value: Any) -> object:
     return value
 
@@ -173,6 +182,7 @@ KEYS: Final[dict[str, _Key]] = {
     "help_dismissals": _Key({}, _parse_help, _same),
     "active_model_source": _Key("codex", _parse_active_source, _same),
     "custom_model_sources": _Key("{}", _parse_sources, json.loads),
+    "chat_mcp_services": _Key([], _parse_chat_mcp, _same),
     "sandbox_backend": _Key("pyodide", _parse_sandbox, _same),
     "env_settings_adopted_at": _Key(None, _parse_adopted, _same),
 }

@@ -18,6 +18,7 @@ One Settings router (feature #0197), with these surfaces:
 * ``/models`` — the models the active provider serves, for the model and effort
   selects; never a credential (#0330).
 * ``/codex/*`` — owned-home sign-in and status, Admin-only (#0355).
+* ``/chat-mcp`` — outbound chat MCP connections and approved tool selections, Admin-only.
 * ``/providers`` and ``/provider-selection`` — midinero-managed endpoint metadata,
   active choice and write-only tokens, Admin-only (#0358–#0360).
 
@@ -63,6 +64,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.repositories as repo
 from app import (
+    chat_mcp,
     codex_login,
     codex_profile,
     codex_refresh,
@@ -844,6 +846,67 @@ def _save_sources(
     model_sources.install(SimpleNamespace(**stored))
     model_catalog.clear_cache()
     return _sources_out()
+
+
+@router.get("/chat-mcp")
+async def list_chat_mcp_services() -> list[chat_mcp.Service]:
+    return chat_mcp.SERVICES.validate_python(
+        settings_file.values()["chat_mcp_services"]
+    )
+
+
+def _save_chat_mcp_services(services: list[chat_mcp.Service]) -> None:
+    try:
+        settings_file.update(
+            {"chat_mcp_services": [service.model_dump() for service in services]}
+        )
+    except runtime_settings.SettingsValidationError:
+        raise HTTPException(
+            422, "Invalid MCP services configuration (maximum 12 services)."
+        ) from None
+
+
+@router.post("/chat-mcp/discover")
+async def discover_chat_mcp_tools(body: chat_mcp.ServiceInput) -> list[str]:
+    try:
+        async with asyncio.timeout(15), chat_mcp.connect(body) as session:
+            tools = await chat_mcp.catalog(session)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(
+            502, "Could not connect to the MCP service and list its tools."
+        ) from None
+    return sorted({tool.name for tool in tools})
+
+
+@router.post("/chat-mcp", status_code=201)
+async def create_chat_mcp_service(body: chat_mcp.ServiceInput) -> chat_mcp.Service:
+    service = chat_mcp.Service(id=uuid.uuid4().hex[:12], **body.model_dump())
+    _save_chat_mcp_services([*await list_chat_mcp_services(), service])
+    return service
+
+
+@router.put("/chat-mcp/{service_id}")
+async def update_chat_mcp_service(
+    service_id: str, body: chat_mcp.ServiceInput
+) -> chat_mcp.Service:
+    services = await list_chat_mcp_services()
+    if not any(item.id == service_id for item in services):
+        raise HTTPException(404, "MCP service not found")
+    service = chat_mcp.Service(id=service_id, **body.model_dump())
+    _save_chat_mcp_services(
+        [service if item.id == service_id else item for item in services]
+    )
+    return service
+
+
+@router.delete("/chat-mcp/{service_id}", status_code=204)
+async def delete_chat_mcp_service(service_id: str) -> Response:
+    services = await list_chat_mcp_services()
+    remaining = [item for item in services if item.id != service_id]
+    if len(remaining) == len(services):
+        raise HTTPException(404, "MCP service not found")
+    _save_chat_mcp_services(remaining)
+    return Response(status_code=204)
 
 
 @router.get("/providers")

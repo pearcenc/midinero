@@ -25,6 +25,7 @@ class ExactToolAuditCapability(AbstractCapability[ChatDataRuntime]):
         args: str | dict[str, Any],
     ) -> str | dict[str, Any]:
         from app.agent_tools import WRITE_TOOL_NAMES
+        from app.chat_mcp import TOOL_PREFIX
         from app.report_tools import REPORT_TOOL_NAMES
 
         del call
@@ -38,6 +39,7 @@ class ExactToolAuditCapability(AbstractCapability[ChatDataRuntime]):
             if tool_def.name in REPORT_TOOL_NAMES
             else "write"
             if tool_def.name in WRITE_TOOL_NAMES
+            or tool_def.name.startswith(TOOL_PREFIX)
             else "read"
         )
         call_id = await ctx.deps.audit.record_start(

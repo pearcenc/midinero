@@ -123,3 +123,38 @@ export function issueMcpToken(
     headers: { ...init.headers, 'X-Midinero-Settings': '1' },
   })
 }
+
+export interface ChatMcpServiceInput {
+  name: string
+  url: string
+  transport: 'streamable_http' | 'sse'
+  tools: string[]
+  enabled: boolean
+}
+
+export interface ChatMcpService extends ChatMcpServiceInput {
+  id: string
+}
+
+const chatMcpPath = '/api/settings/chat-mcp'
+
+export function listChatMcpServices(): Promise<ChatMcpService[]> {
+  return request(chatMcpPath)
+}
+
+export function saveChatMcpService(
+  service: ChatMcpServiceInput,
+  id?: string,
+): Promise<ChatMcpService> {
+  return id
+    ? request(`${chatMcpPath}/${id}`, jsonInit('PUT', service))
+    : request(chatMcpPath, jsonInit('POST', service))
+}
+
+export function discoverChatMcpTools(service: ChatMcpServiceInput): Promise<string[]> {
+  return request(`${chatMcpPath}/discover`, jsonInit('POST', service))
+}
+
+export function deleteChatMcpService(id: string): Promise<void> {
+  return request(`${chatMcpPath}/${id}`, { method: 'DELETE' })
+}

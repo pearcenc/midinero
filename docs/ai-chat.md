@@ -9,10 +9,9 @@ financial-data tools).
 
 > **The security invariant is the point of this feature.** The agent is
 > **tool-free by default** — no model-invocable tools or capabilities (no
-> exec/shell/file reach). With **data access** (`tools_enabled`) it gains only
-> the **allowlisted, backend-owned data tools** from `app/agent_tools.py`
-> (reads + human-approved writes), enforced by the `no_forbidden_tools` build
-> guard.
+> exec/shell/file reach). **Data access** (`tools_enabled`) adds allowlisted
+> built-in data tools. Admin turns can also use individually selected tools from
+> registered MCP services, with an approval for each call.
 >
 > **Web search is the provider's, and the model chooses it.** When a session
 > enables `search_enabled`, the data-capable agent is given the Codex provider's
@@ -92,6 +91,31 @@ response provides no independent proof of human interaction.
 See the [operator setup](../README.md#container-mcp-server-0480) and the
 [MCP form elicitation specification](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation).
 
+## External MCP services for chat
+
+Admins manage outbound connections in **Settings → Chat MCP**. Each service
+has a name, an HTTP or HTTPS endpoint, a transport (Streamable HTTP or legacy
+SSE), an enabled flag, and explicitly selected tool names. **Discover tools**
+checks the connection and lists compatible tools. Services start disabled and
+live in the app-wide `chat_mcp_services` setting. The midinero backend connects
+to the endpoint, which can be on a private network such as Tailscale.
+Registration accepts URL transports and relies on the deployment for network
+access control.
+
+An Admin turn with Data access uses one MCP session per available service.
+Pydantic AI receives only the selected tools, with names prefixed by the
+service ID to avoid collisions. An unavailable service contributes no tools.
+The chat approval card shows the endpoint, tool, and arguments before each
+call. Midinero checks for a changed service configuration again before
+sending an approved call. External calls are audited and use the chat tool
+activity frames. A lost tool reply leaves the remote effect unknown.
+
+Register trusted services and select tools whose descriptions and results can
+go to the configured model without PII. Text and structured results are
+bounded and marked as untrusted input. Raw authenticated bank pages can
+contain PII. A service can offer a narrow statement handoff that returns a
+status while the page and file stay outside model context.
+
 ## Layering
 
 ```
@@ -102,6 +126,7 @@ ChatPanel.vue ── /api/chat/*  ──►  app/api/chat.py         (SSE stream
   ChatSubTurnBubble.vue              app/agent.py            (build_agent, guard, persona)
   ChatHistoryView.vue
 Native MCP client ── /mcp ────►  app/mcp_server.py       (container only)
+External MCP services ◄────────── app/chat_mcp.py         (outbound chat tools)
                                      app/agent_tools.py      (data tools)
                                      app/tool_safety.py      (pure safety gate)
                                      app/safety_judge.py     (optional LLM judge)
@@ -158,7 +183,7 @@ Native MCP client ── /mcp ────►  app/mcp_server.py       (containe
   liveness limits apply. Tagging also uses the general tool build (#0347).
   Data builds pin `model_settings={"parallel_tool_calls": False, "temperature": 0}`
   so tool sequencing and category decisions are deterministic. The build fails
-  closed (`no_forbidden_tools`) if any registered tool is outside
+  closed (`no_forbidden_tools`) if any built-in function tool is outside
   `DATA_TOOL_ALLOWLIST`, and returns `None` (→ 503) when the Codex profile
   supplies no usable provider, model or credential. `chat` is the only model
   route.
@@ -383,13 +408,15 @@ SDK retries or any time/request limit.
 
 Tools are **allowlisted only** — the model can call nothing else:
 
-- `DATA_TOOL_ALLOWLIST` (`app/agent_tools.py`) is the exact set the build
-  registers. `no_forbidden_tools(agent)` (`app/agent.py`) rejects any
+- `DATA_TOOL_ALLOWLIST` (`app/agent_tools.py`) defines the built-in tools.
+  External MCP uses individual tool selections.
+  `no_forbidden_tools(agent)` (`app/agent.py`) rejects any built-in
   allowlist-violating registration at build time and the build **fails closed**.
 - Every invocation is audited in `chat_tool_calls` (tool, args, kind read|write,
   safety verdict, human decision, `executed` flag). Reads are audited as
-  `kind='read'`, `executed=false`; `executed=true` is set **only** after an
-  approved write commits. Selective tag approvals also persist the backend-resolved
+  `kind='read'`, `executed=false`. Built-in writes set `executed=true` after
+  commit. External calls set it when the remote service reports success.
+  Selective tag approvals also persist the backend-resolved
   selected and deselected operations separately from the immutable model arguments.
 - `app/tool_safety.py::assess_write` enforces hard invariants before any
   approval: unknown tool → block; amount must be a positive `Decimal` within

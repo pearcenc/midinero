@@ -425,7 +425,8 @@ imports a repository or the database is a layering violation.
 `app/agent_tools.py` is a route-equivalent surface *for the chat agent* — the
 tools are the only way the agent touches the domain, and they are
 **allowlisted only** (`DATA_TOOL_ALLOWLIST`), so the model's reach is bounded to
-exactly that set and the build fails closed on any other registration. Domain
+exactly that set for built-in domain tools. The build fails closed on any
+other built-in function registration. Domain
 tools **reuse `app/services` and `app/schemas`** and never re-implement
 money/sign/transfer logic. Application domain tools remain authoritative for
 balances, forecasts, and mutations, and every financial write still passes the
@@ -436,10 +437,13 @@ and the durable `query_financial_data_enabled` application setting (default
 **on**). `build_agent()` reads it at build time; a data-disabled session does
 not receive the tool.
 
-Three tool families deliberately leave the application's own database session,
-and each is bounded differently:
+Several tool families deliberately leave the application's own database session,
+and each is bounded differently. The outbound MCP client in
+`app/chat_mcp.py` supplies explicitly selected tools to Admin chat turns.
+The [chat MCP contract](ai-chat.md#external-mcp-services-for-chat) describes
+registration, approvals, and model-visible results.
 
-**1. Web search — the single public-internet reach.** The Codex provider's
+**1. Hosted web search.** The Codex provider's
 hosted `web_search` tool, attached per request when the session turns search on
 (`app/web_search.py`, #0329). The provider runs the search and returns its
 results inside the model's own response, so the app neither calls a search
@@ -1268,7 +1272,7 @@ is app-wide** (#0425):
 |---|---|---|
 | `app/config.py` (environment) | connections, the authorization boundary, safety bounds — below | a running process must not rewrite them |
 | the database's `application_settings` row (**per file**) | `local_timezone`, `query_financial_data_enabled` | the date basis of these books; whether the agent may query these books |
-| the settings file (**app-wide**) | every other runtime setting, `help_dismissals`, `active_model_source`, `custom_model_sources`, `sandbox_backend`, `env_settings_adopted_at` | the machine, the provider and the person; opening a file must not point chat at another endpoint, change the port, or turn off the localhost token |
+| the settings file (**app-wide**) | every other runtime setting, `help_dismissals`, `active_model_source`, `custom_model_sources`, `chat_mcp_services`, `sandbox_backend`, `env_settings_adopted_at` | the machine, the provider and the person; opening a file must not point chat at another endpoint, change the port, or turn off the localhost token |
 | the database's `mcp_access` table (**per file**) | container MCP token verifier (#0481) | access belongs to the database served by the container |
 | the database's `grid_layouts` table (**per file**) | each data grid's column order, hidden columns and widths (#0437) | the one person-level exception: layouts travel with the books — below |
 
