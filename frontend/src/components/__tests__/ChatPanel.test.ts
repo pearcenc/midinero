@@ -8,6 +8,7 @@ import {
   deleteUpload,
   listMessages,
   listSessions,
+  revokeMcpApproval,
   sendMessage,
   updateSession,
   uploadFiles,
@@ -24,6 +25,7 @@ vi.mock('@/api/chat', () => ({
   denyGrant: vi.fn(),
   listMessages: vi.fn(),
   listSessions: vi.fn(),
+  revokeMcpApproval: vi.fn(),
   sendMessage: vi.fn(),
   updateSession: vi.fn(),
   uploadFiles: vi.fn(),
@@ -515,10 +517,43 @@ describe('ChatPanel', () => {
     expect(table.findAll('td').map((t) => t.text())).toEqual(['payee', 'Rent', 'Lease'])
     expect(wrapper.find('[data-test="approval-description"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="approval-care"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="approval-approve-chat"]').exists()).toBe(false)
     await wrapper.find('[data-test="approval-approve"]').trigger('click')
     await flushPromises()
     expect(approveGrant).toHaveBeenCalledWith('g9')
     expect(wrapper.find('[data-test="approval-card"]').exists()).toBe(false)
+  })
+
+  it('approves an MCP service for this chat and exposes revocation', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session({ tools_enabled: true })])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(approveGrant).mockResolvedValue(undefined)
+    vi.mocked(revokeMcpApproval).mockResolvedValue(undefined)
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    store.pendingApprovals.push({
+      type: 'approval_request',
+      grantId: 'browser',
+      tool: 'external_mcp_browser_click',
+      description: 'Call browser_click on Laptop',
+      changes: { columns: ['Tool'], rows: [['browser_click']] },
+      safety_verdict: 'allow',
+      mcp_service: { id: 'laptop', name: 'Laptop' },
+      mcp_session_id: 5,
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-test="approval-approve"]').text()).toBe('Approve once')
+    await wrapper.get('[data-test="approval-approve-chat"]').trigger('click')
+    await flushPromises()
+    expect(approveGrant).toHaveBeenCalledWith('browser', undefined, true)
+    expect(wrapper.get('[data-test="mcp-chat-approval"]').text()).toContain(
+      'Laptop approved for this chat',
+    )
+    await wrapper.get('[aria-label="Revoke Laptop chat approval"]').trigger('click')
+    await flushPromises()
+    expect(revokeMcpApproval).toHaveBeenCalledWith(5, 'laptop')
+    expect(wrapper.find('[data-test="mcp-chat-approval"]').exists()).toBe(false)
   })
 
   it('always exposes batch label names even when its table contains only payees', async () => {

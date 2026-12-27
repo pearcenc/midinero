@@ -441,7 +441,7 @@ Several tool families deliberately leave the application's own database session,
 and each is bounded differently. The outbound MCP client in
 `app/chat_mcp.py` supplies explicitly selected tools to Admin chat turns.
 The [chat MCP contract](ai-chat.md#external-mcp-services-for-chat) describes
-registration, approvals, and model-visible results.
+registration, one-call and per-chat approvals, and model-visible results.
 
 **1. Hosted web search.** The Codex provider's
 hosted `web_search` tool, attached per request when the session turns search on

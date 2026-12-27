@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.repositories as repo
 from app import (
+    chat_mcp,
     llm,
     model_catalog,
     runtime_settings,
@@ -65,6 +66,7 @@ from app.models import (
     ChatUpload,
 )
 from app.schemas import (
+    ChatMcpApprovalOut,
     ChatMessageOut,
     ChatMessageSend,
     ChatSessionCreate,
@@ -140,7 +142,22 @@ def _session_out(cs: ChatSession, *, message_count: int = 0) -> ChatSessionOut:
         created_at=cs.created_at,
         updated_at=cs.updated_at,
         message_count=message_count,
+        mcp_approvals=_mcp_approval_status(cs.id) if cs.tools_enabled else [],
     )
+
+
+def _mcp_approval_status(session_id: int) -> list[ChatMcpApprovalOut]:
+    scopes = _APPROVALS.mcp_approvals(session_id) if _APPROVALS is not None else ()
+    if not scopes:
+        return []
+    revisions = {scope.service_id: scope.revision for scope in scopes}
+    return [
+        ChatMcpApprovalOut(id=service.id, name=service.name)
+        for service in chat_mcp.SERVICES.validate_python(
+            settings_file.values()["chat_mcp_services"]
+        )
+        if service.enabled and revisions.get(service.id) == service.approval_revision()
+    ]
 
 
 def _message_out(
@@ -276,6 +293,8 @@ async def update_session(
     updates = body.model_dump(exclude_unset=True)
     await repo.update_chat_session(session, cs, updates)
     await session.commit()
+    if updates.get("tools_enabled") is False:
+        _approvals().revoke_mcp_approval(session_id)
     # ``updated_at`` is a server-side ``onupdate`` value, so refresh the object
     # after commit to avoid a lazy load of expired attributes (see create below).
     await session.refresh(cs)
@@ -295,6 +314,7 @@ async def delete_session(session_id: int, session: SessionDep) -> Response:
     # Uploads are not kept after their chat is deleted (#0413).
     await repo.delete_chat_uploads(session, session_id)
     await session.commit()
+    _approvals().revoke_mcp_approval(session_id)
     # The chat's local sandbox folder, uploads included, goes with it (#0399).
     if chat_session is not None:
         sandbox.delete_session_folder(settings, chat_session.uid)
@@ -713,11 +733,26 @@ async def cancel_turn(
     return response
 
 
+@router.delete(
+    "/sessions/{session_id}/mcp-approvals/{service_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+@read_safe
+async def revoke_mcp_approval(
+    session_id: int, service_id: str, session: SessionDep
+) -> Response:
+    if await repo.get_chat_session(session, session_id) is None:
+        raise HTTPException(status_code=404, detail="chat session not found")
+    _approvals().revoke_mcp_approval(session_id, service_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.post("/grants/{grant_id}/approved")
 async def approve_grant(
     grant_id: str,
     session: SessionDep,
     selection_ids: Annotated[list[str] | None, Body(embed=True)] = None,
+    approve_for_chat: Annotated[bool, Body(embed=True)] = False,
 ) -> dict[str, str]:
     """Approve a pending write grant; the suspended write tool then executes."""
     proposal = _approvals().get_proposal(grant_id)
@@ -726,10 +761,28 @@ async def approve_grant(
         if proposal and proposal.turn_id
         else None
     )
+    if approve_for_chat and proposal and turn and turn.status == ChatTurnStatus.ACTIVE:
+        scope = proposal.mcp_scope
+        chat_session = await repo.get_chat_session(session, turn.session_id)
+        if (
+            scope is None
+            or selection_ids is not None
+            or scope.session_id != turn.session_id
+            or chat_session is None
+            or not chat_session.tools_enabled
+        ):
+            raise HTTPException(
+                422, "This grant cannot approve a service for the chat."
+            )
     if (
         turn is None
         or turn.status != ChatTurnStatus.ACTIVE
-        or not _approvals().resolve(grant_id, "approved", selection_ids=selection_ids)
+        or not _approvals().resolve(
+            grant_id,
+            "approved",
+            selection_ids=selection_ids,
+            approve_for_chat=approve_for_chat,
+        )
     ):
         raise HTTPException(
             status_code=404, detail="grant not found or already resolved"

@@ -10,6 +10,7 @@ import {
   denyGrant,
   listMessages,
   listSessions,
+  revokeMcpApproval,
   sendMessage,
   updateSession,
 } from '@/api/chat'
@@ -265,22 +266,58 @@ export const useChatStore = defineStore('chat', () => {
     sessionRead++
     loading.value = false
     const session = sessions.value.find((s) => s.id === id)
-    if (session) session.tools_enabled = enabled
+    if (session) {
+      session.tools_enabled = enabled
+      if (!enabled) session.mcp_approvals = []
+    }
   }
 
   /** Approve a pending write; the suspended write tool then executes. */
   async function approve(
     approval: ApprovalRequestEvent,
     selectionIds?: string[],
+    approveForChat = false,
   ): Promise<void> {
     if (approving.value) return
+    const sessionId = approval.mcp_session_id ?? activeSessionId.value
+    const service = approval.mcp_service
     approving.value = true
     try {
-      if (selectionIds) await approveGrant(approval.grantId, selectionIds)
+      if (approveForChat && service) {
+        await approveGrant(approval.grantId, undefined, true)
+        sessionRead++
+        loading.value = false
+        const session = sessions.value.find((item) => item.id === sessionId)
+        if (session) {
+          session.mcp_approvals = [
+            ...(session.mcp_approvals ?? []).filter((item) => item.id !== service.id),
+            service,
+          ]
+        }
+      } else if (selectionIds) await approveGrant(approval.grantId, selectionIds)
       else await approveGrant(approval.grantId)
       pendingApprovals.value = pendingApprovals.value.filter(
         (a) => a.grantId !== approval.grantId,
       )
+    } finally {
+      approving.value = false
+    }
+  }
+
+  async function revokeServiceApproval(serviceId: string): Promise<void> {
+    const sessionId = activeSessionId.value
+    if (sessionId == null || approving.value) return
+    approving.value = true
+    try {
+      await revokeMcpApproval(sessionId, serviceId)
+      sessionRead++
+      loading.value = false
+      const session = sessions.value.find((item) => item.id === sessionId)
+      if (session) {
+        session.mcp_approvals = session.mcp_approvals?.filter(
+          (item) => item.id !== serviceId,
+        )
+      }
     } finally {
       approving.value = false
     }
@@ -380,7 +417,10 @@ export const useChatStore = defineStore('chat', () => {
                   : event.kind === 'read'
                     ? `Read: ${event.tool}`
                     : `Write: ${event.tool}`,
-              summary: event.kind === 'write' ? 'Awaiting approval…' : 'In progress…',
+              summary:
+                event.kind === 'write' && event.status !== 'session_approved'
+                  ? 'Awaiting approval…'
+                  : 'In progress…',
               expanded: false,
               tool: event.tool,
               kind: event.kind,
@@ -491,6 +531,7 @@ export const useChatStore = defineStore('chat', () => {
     toggleSearch,
     toggleDataAccess,
     approve,
+    revokeServiceApproval,
     deny,
     stop,
     send,

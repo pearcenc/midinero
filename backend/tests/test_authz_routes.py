@@ -80,6 +80,7 @@ EXPECTED: dict[tuple[str, str], bool] = {
     ("POST", "/api/chat/sessions"): True,
     ("PATCH", "/api/chat/sessions/{session_id}"): True,
     ("DELETE", "/api/chat/sessions/{session_id}"): True,
+    ("DELETE", "/api/chat/sessions/{session_id}/mcp-approvals/{service_id}"): True,
     ("GET", "/api/chat/sessions/{session_id}/messages"): True,
     ("POST", "/api/chat/sessions/{session_id}/messages"): True,
     ("GET", "/api/chat/sessions/{session_id}/turns"): True,

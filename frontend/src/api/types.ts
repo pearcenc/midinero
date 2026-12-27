@@ -703,6 +703,11 @@ export interface MemoryPage {
 
 export type ChatRole = 'user' | 'assistant'
 
+export interface ChatMcpApproval {
+  id: string
+  name: string
+}
+
 export interface ChatSession {
   id: number
   title: string | null
@@ -717,6 +722,7 @@ export interface ChatSession {
   updated_at: string
   /** Persisted user + assistant messages in this conversation. */
   message_count?: number
+  mcp_approvals?: ChatMcpApproval[]
 }
 
 export interface WebCitation {

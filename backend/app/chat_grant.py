@@ -85,6 +85,13 @@ class WriteDenied(Exception):
 
 
 @dataclass(frozen=True)
+class McpApprovalScope:
+    session_id: int
+    service_id: str
+    revision: str
+
+
+@dataclass(frozen=True)
 class ApprovalProposal:
     """The structured, redacted proposal a write tool surfaces for approval.
 
@@ -102,6 +109,7 @@ class ApprovalProposal:
     turn_id: int | None = None
     changes: dict[str, object] | None = None
     selection_ids: frozenset[str] | None = None
+    mcp_scope: McpApprovalScope | None = None
 
 
 @dataclass
@@ -128,6 +136,7 @@ class PendingApprovalBroker:
         self._request_decision = request_decision
         self.timeout_seconds = timeout_seconds
         self._grants: dict[str, _PendingGrant] = {}
+        self._mcp_approvals: dict[int, dict[str, McpApprovalScope]] = {}
         self._loop = asyncio.get_running_loop()
 
     def new_grant_id(self) -> str:
@@ -180,6 +189,7 @@ class PendingApprovalBroker:
         decision: Decision,
         *,
         selection_ids: list[str] | None = None,
+        approve_for_chat: bool = False,
     ) -> bool:
         """Resolve a pending grant; ``False`` when unknown/already resolved."""
         grant = self._grants.get(grant_id)
@@ -192,8 +202,35 @@ class PendingApprovalBroker:
             if allowed is None or not set(selection_ids).issubset(allowed):
                 return False
             decision = ApprovalDecision(str(decision), tuple(selection_ids))
+        if approve_for_chat:
+            scope = grant.proposal.mcp_scope
+            if scope is None or decision != "approved":
+                return False
+            self._mcp_approvals.setdefault(scope.session_id, {})[scope.service_id] = (
+                scope
+            )
         grant.future.set_result(decision)
         return True
+
+    def mcp_approvals(self, session_id: int) -> tuple[McpApprovalScope, ...]:
+        return tuple(self._mcp_approvals.get(session_id, {}).values())
+
+    def mcp_approved(self, scope: McpApprovalScope) -> bool:
+        return (
+            self._mcp_approvals.get(scope.session_id, {}).get(scope.service_id) == scope
+        )
+
+    def revoke_mcp_approval(
+        self, session_id: int, service_id: str | None = None
+    ) -> None:
+        if service_id is None:
+            self._mcp_approvals.pop(session_id, None)
+            return
+        approvals = self._mcp_approvals.get(session_id)
+        if approvals is not None:
+            approvals.pop(service_id, None)
+            if not approvals:
+                self._mcp_approvals.pop(session_id, None)
 
     def cancel_turn(self, turn_id: int, decision: Decision = "cancelled") -> int:
         """Make every unresolved grant owned by ``turn_id`` non-actionable."""

@@ -11,7 +11,7 @@ transaction details that help identify and classify merchants.
 When a session opts into **data access** (``tools_enabled``), the same model is
 given the allowlisted data tools from :mod:`app.agent_tools` (reads + gated
 writes, plus hosted search when it is enabled). Admin turns can also use
-explicitly selected external MCP tools, each with a separate human approval.
+explicitly selected external MCP tools, with one-call or per-chat approval.
 Financial-record writes are safety-gated and human-approved.
 """
 

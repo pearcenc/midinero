@@ -226,8 +226,24 @@ function onToggleData(event: Event): void {
   void store.toggleDataAccess((event.target as HTMLInputElement).checked)
 }
 
-function onApprove(approval: ApprovalRequestEvent): void {
-  void store.approve(approval, selectedChanges.value[approval.grantId])
+async function onApprove(
+  approval: ApprovalRequestEvent,
+  forChat = false,
+): Promise<void> {
+  try {
+    if (forChat) await store.approve(approval, undefined, true)
+    else await store.approve(approval, selectedChanges.value[approval.grantId])
+  } catch (cause) {
+    store.error = cause instanceof Error ? cause.message : String(cause)
+  }
+}
+
+async function onRevokeService(serviceId: string): Promise<void> {
+  try {
+    await store.revokeServiceApproval(serviceId)
+  } catch (cause) {
+    store.error = cause instanceof Error ? cause.message : String(cause)
+  }
 }
 
 function onDeny(approval: ApprovalRequestEvent): void {
@@ -349,6 +365,26 @@ onMounted(() => {
 
     <p v-if="error" class="mn-error" data-test="chat-error">{{ error }}</p>
 
+    <div v-if="activeSession?.mcp_approvals?.length" class="approval-list">
+      <div
+        v-for="service in activeSession.mcp_approvals"
+        :key="service.id"
+        class="approval-card approval-session"
+        data-test="mcp-chat-approval"
+      >
+        <span>{{ service.name }} approved for this chat</span>
+        <button
+          type="button"
+          class="mn-btn"
+          :disabled="approving"
+          :aria-label="`Revoke ${service.name} chat approval`"
+          @click="onRevokeService(service.id)"
+        >
+          Revoke
+        </button>
+      </div>
+    </div>
+
     <div v-if="pendingApprovals.length" class="approval-list" data-test="approval-list">
       <div
         v-for="approval in pendingApprovals"
@@ -393,11 +429,20 @@ onMounted(() => {
           </table>
         </div>
         <p
-          v-if="approval.requires_care"
+          v-if="approval.requires_care && !approval.mcp_service"
           class="approval-care"
           data-test="approval-care"
         >
           This action is destructive and cannot be undone.
+        </p>
+        <p
+          v-if="
+            approval.mcp_service && approval.mcp_session_id === store.activeSessionId
+          "
+          class="approval-description"
+        >
+          Approving for this chat lets {{ approval.mcp_service.name }} run any of its
+          selected tools in this conversation until you revoke access.
         </p>
         <div class="approval-actions">
           <!-- No role gate here: a ReadOnly session's agent is built without
@@ -409,7 +454,18 @@ onMounted(() => {
             data-test="approval-approve"
             @click="onApprove(approval)"
           >
-            Approve
+            {{ approval.mcp_service ? 'Approve once' : 'Approve' }}
+          </button>
+          <button
+            v-if="
+              approval.mcp_service && approval.mcp_session_id === store.activeSessionId
+            "
+            class="mn-btn"
+            :disabled="approving"
+            data-test="approval-approve-chat"
+            @click="onApprove(approval, true)"
+          >
+            Approve for this chat
           </button>
           <button
             class="mn-btn"
@@ -958,8 +1014,14 @@ onMounted(() => {
   font-size: 13px;
   color: var(--color-danger, #b3261e);
 }
-.approval-actions {
+.approval-actions,
+.approval-session {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+.approval-session {
+  align-items: center;
+  justify-content: space-between;
 }
 </style>

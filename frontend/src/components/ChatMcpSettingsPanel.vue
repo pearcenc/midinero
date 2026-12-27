@@ -98,7 +98,8 @@ function remove() {
   <h2 class="mn-section-title">Chat MCP services</h2>
   <p class="muted">
     Connect trusted services to chats with Data access enabled. Only select tools that
-    handle data safe to send to your chat model. Each call requires approval.
+    handle data safe to send to your chat model. Chat can ask for approval once or for
+    the conversation.
   </p>
   <p v-if="error" role="alert">{{ error }}</p>
   <ul v-if="services.length" class="services">

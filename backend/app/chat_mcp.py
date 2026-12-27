@@ -30,7 +30,7 @@ from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
 from pydantic_core import SchemaValidator, core_schema
 
-from app.chat_grant import ApprovalProposal, WriteDenied
+from app.chat_grant import ApprovalProposal, Decision, McpApprovalScope, WriteDenied
 from app.tool_runtime import ChatDataRuntime
 
 log = logging.getLogger(__name__)
@@ -85,6 +85,10 @@ class ServiceInput(BaseModel):
 
 class Service(ServiceInput):
     id: ServiceId
+    revision: str = ""
+
+    def approval_revision(self) -> str:
+        return sha256(self.model_dump_json().encode()).hexdigest()
 
 
 SERVICES: TypeAdapter[list[Service]] = TypeAdapter(
@@ -225,19 +229,10 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
             ],
         }
         async with runtime.write_lock:
-            grant_id = runtime.approvals.new_grant_id()
-            runtime.approvals.register(
-                grant_id,
-                ApprovalProposal(
-                    grant_id=grant_id,
-                    tool=name,
-                    description=description,
-                    requires_care=True,
-                    chat_tool_call_id=call_id,
-                    turn_id=runtime.turn_id,
-                    changes=changes,
-                ),
+            scope = McpApprovalScope(
+                runtime.session_id, self.service.id, self.service.approval_revision()
             )
+            grant_id: str | None = None
 
             async def finish(*, approved: bool, error: str | None = None) -> None:
                 await runtime.emit(
@@ -252,21 +247,52 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                     }
                 )
 
-            await runtime.emit(
-                {"type": "tool", "tool": name, "kind": "write", "status": "start"}
-            )
+            automatic = runtime.approvals.mcp_approved(scope)
             await runtime.emit(
                 {
-                    "type": "approval_request",
-                    "grantId": grant_id,
+                    "type": "tool",
                     "tool": name,
-                    "description": description,
-                    "changes": changes,
-                    "safety_verdict": "allow",
-                    "requires_care": True,
+                    "kind": "write",
+                    "status": "session_approved" if automatic else "start",
                 }
             )
-            decision = await runtime.approvals.await_decision(grant_id)
+            decision: Decision
+            if automatic and runtime.approvals.mcp_approved(scope):
+                decision = "approved"
+                audit_decision = "session_approval"
+            else:
+                grant_id = runtime.approvals.new_grant_id()
+                runtime.approvals.register(
+                    grant_id,
+                    ApprovalProposal(
+                        grant_id=grant_id,
+                        tool=name,
+                        description=description,
+                        requires_care=True,
+                        chat_tool_call_id=call_id,
+                        turn_id=runtime.turn_id,
+                        changes=changes,
+                        mcp_scope=scope,
+                    ),
+                )
+                await runtime.emit(
+                    {
+                        "type": "approval_request",
+                        "grantId": grant_id,
+                        "tool": name,
+                        "description": description,
+                        "changes": changes,
+                        "safety_verdict": "allow",
+                        "requires_care": True,
+                        "mcp_session_id": runtime.session_id,
+                        "mcp_service": {
+                            "id": self.service.id,
+                            "name": self.service.name,
+                        },
+                    }
+                )
+                decision = await runtime.approvals.await_decision(grant_id)
+                audit_decision = "approval"
             if decision != "approved":
                 denied = decision if isinstance(decision, str) else "denied"
                 await runtime.audit.record_decision(
@@ -283,7 +309,7 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
             ):
                 await runtime.audit.record_decision(
                     call_id,
-                    human_decision="approval",
+                    human_decision=audit_decision,
                     executed=False,
                     terminal_status="blocked",
                     error_code="mcp_service_changed",
@@ -301,7 +327,7 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
             except Exception:  # noqa: BLE001
                 await runtime.audit.record_decision(
                     call_id,
-                    human_decision="approval",
+                    human_decision=audit_decision,
                     executed=False,
                     terminal_status="failed",
                     error_code="external_mcp_outcome_unknown",
@@ -315,7 +341,7 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
 
             await runtime.audit.record_decision(
                 call_id,
-                human_decision="approval",
+                human_decision=audit_decision,
                 executed=not result.isError,
                 terminal_status="failed" if result.isError else "succeeded",
             )

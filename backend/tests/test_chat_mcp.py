@@ -13,12 +13,21 @@ from pydantic_ai import Agent
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 
+import app.repositories as repo
 from app import chat_mcp, settings_file
-from app.chat_grant import PendingApprovalBroker, WriteDenied
+from app.api import chat as chat_api
+from app.chat_grant import (
+    ApprovalProposal,
+    McpApprovalScope,
+    PendingApprovalBroker,
+    WriteDenied,
+)
+from app.db import SessionFactory
 from app.main import app
+from app.models import ChatTurnStatus
 
 
-@pytest.mark.parametrize("decision", ["approved", "denied"])
+@pytest.mark.parametrize("decision", ["approved", "denied", "chat"])
 async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
     server = FastMCP("test")
     calls = []
@@ -56,17 +65,38 @@ async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
         assert (await client.get("/api/settings/chat-mcp")).json() == [created.json()]
         assert settings_file.values()["chat_mcp_services"] == [created.json()]
 
+        async with SessionFactory() as db:
+            chat = await repo.create_chat_session(
+                db, title=None, search_enabled=False, tools_enabled=True
+            )
+            turn = await repo.create_chat_turn(db, chat.id)
+            assert turn is not None
+            await db.commit()
+            session_id, turn_id = chat.id, turn.id
+
+        approvals_requested = []
+
         async def approve(proposal):
             assert proposal.changes["rows"][0][1:] == ["echo", '{"text": "hello"}']
-            assert calls == []
+            approvals_requested.append(proposal)
+            if decision == "chat":
+                response = await client.post(
+                    f"/api/chat/grants/{proposal.grant_id}/approved",
+                    json={"approve_for_chat": True},
+                )
+                assert response.status_code == 200
+                return "approved"
             return decision
 
+        broker = PendingApprovalBroker(request_decision=approve)
+        monkeypatch.setattr(chat_api, "_APPROVALS", broker)
         runtime = SimpleNamespace(
             audit=SimpleNamespace(
                 record_start=AsyncMock(return_value=1), record_decision=AsyncMock()
             ),
-            approvals=PendingApprovalBroker(request_decision=approve),
-            turn_id=1,
+            approvals=broker,
+            session_id=session_id,
+            turn_id=turn_id,
             write_lock=asyncio.Lock(),
             emit=AsyncMock(),
         )
@@ -82,7 +112,7 @@ async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
             return ModelResponse(parts=[ToolCallPart(name, {"text": "hello"})])
 
         agent = Agent(FunctionModel(model), toolsets=[toolset])
-        if decision == "approved":
+        if decision != "denied":
             response = await agent.run("Call echo", deps=runtime)
             assert response.output == "done"
             assert calls == ["hello"]
@@ -90,6 +120,68 @@ async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
             with pytest.raises(WriteDenied):
                 await agent.run("Call echo", deps=runtime)
             assert calls == []
+        assert len(approvals_requested) == 1
+        if decision == "chat":
+            scope = McpApprovalScope(
+                session_id, service.id, service.approval_revision()
+            )
+            assert broker.mcp_approved(scope)
+            assert not broker.mcp_approved(
+                McpApprovalScope(
+                    session_id + 1, service.id, service.approval_revision()
+                )
+            )
+            assert not broker.mcp_approved(
+                McpApprovalScope(
+                    session_id, "another-service", service.approval_revision()
+                )
+            )
+            assert not broker.mcp_approved(
+                McpApprovalScope(session_id, service.id, "edited")
+            )
+            listed = (await client.get("/api/chat/sessions")).json()
+            assert next(row for row in listed if row["id"] == session_id)[
+                "mcp_approvals"
+            ] == [{"id": service.id, "name": service.name}]
+
+            async with SessionFactory() as db:
+                await repo.finish_chat_turn(db, turn_id, ChatTurnStatus.COMPLETED)
+                next_turn = await repo.create_chat_turn(db, session_id)
+                assert next_turn is not None
+                await db.commit()
+                runtime.turn_id = next_turn.id
+            await agent.run("Call echo again", deps=runtime)
+            assert calls == ["hello", "hello"]
+            assert len(approvals_requested) == 1
+            assert (
+                runtime.audit.record_decision.await_args.kwargs["human_decision"]
+                == "session_approval"
+            )
+
+            ordinary_grant = broker.new_grant_id()
+            broker.register(
+                ordinary_grant,
+                ApprovalProposal(
+                    grant_id=ordinary_grant,
+                    tool="update_label",
+                    description="Update a label",
+                    turn_id=runtime.turn_id,
+                ),
+            )
+            response = await client.post(
+                f"/api/chat/grants/{ordinary_grant}/approved",
+                json={"approve_for_chat": True},
+            )
+            assert response.status_code == 422
+
+            revoked = await client.delete(
+                f"/api/chat/sessions/{session_id}/mcp-approvals/{service.id}"
+            )
+            assert revoked.status_code == 204
+            assert not broker.mcp_approved(scope)
+            await agent.run("Call echo after revoke", deps=runtime)
+            assert calls == ["hello", "hello", "hello"]
+            assert len(approvals_requested) == 2
         target = f"/api/settings/chat-mcp/{service.id}"
         assert (
             await client.put(target, json={**body, "enabled": False})

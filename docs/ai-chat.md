@@ -11,7 +11,7 @@ financial-data tools).
 > **tool-free by default** — no model-invocable tools or capabilities (no
 > exec/shell/file reach). **Data access** (`tools_enabled`) adds allowlisted
 > built-in data tools. Admin turns can also use individually selected tools from
-> registered MCP services, with an approval for each call.
+> registered MCP services, with one-call or per-chat approval.
 >
 > **Web search is the provider's, and the model chooses it.** When a session
 > enables `search_enabled`, the data-capable agent is given the Codex provider's
@@ -105,10 +105,16 @@ access control.
 An Admin turn with Data access uses one MCP session per available service.
 Pydantic AI receives only the selected tools, with names prefixed by the
 service ID to avoid collisions. An unavailable service contributes no tools.
-The chat approval card shows the endpoint, tool, and arguments before each
-call. Midinero checks for a changed service configuration again before
-sending an approved call. External calls are audited and use the chat tool
-activity frames. A lost tool reply leaves the remote effect unknown.
+The chat approval card shows the endpoint, tool, and arguments. **Approve
+once** authorizes that call. **Approve for this chat** authorizes the current
+call and subsequent calls to the selected tools from that service in the same
+conversation. The panel shows the active approval with a **Revoke** button.
+Approval is held in memory and clears on backend restart. Editing the
+registration invalidates its approval, and disabling Data access or archiving
+the chat clears the chat's approvals. Authorization for subsequent calls is
+checked immediately before dispatch. External calls are audited, including
+whether they used an existing chat approval. A lost tool reply leaves the
+remote effect unknown.
 
 Register trusted services and select tools whose descriptions and results can
 go to the configured model without PII. Text and structured results are
@@ -326,7 +332,11 @@ External MCP services ◄────────── app/chat_mcp.py         
   tool suspended awaiting approval still has its `approval_request` delivered
   (no deadlock). The two grant endpoints
   (`POST /grants/{id}/approved` / `/denied`) resolve the in-process grant so the
-  stream resumes with a `tool_result`.
+  stream resumes with a `tool_result`. External MCP approval frames include
+  `mcp_service` and `mcp_session_id`. The approved endpoint accepts
+  `approve_for_chat: true` for these grants. Session summaries list active
+  `mcp_approvals`, and `DELETE /sessions/{session_id}/mcp-approvals/{service_id}`
+  revokes the approval. Built-in grants accept approvals for the pending call.
   `set_labels_batch` approval frames additionally carry one opaque, grant-bound
   selection token per logical target row. All rows start selected; approval
   accepts a non-empty token list, resolves it against that pending grant, and
@@ -449,8 +459,8 @@ tools gone, the agent plans only within what it can do, and the persona adds one
 instruction — say plainly that the session is read-only, then offer the read it
 *can* do.
 
-Because `_run_write` is the only emitter of an `approval_request`, and only
-write tools call it, **a ReadOnly turn raises no approval card of any kind** and
+Because ReadOnly turns receive neither built-in write tools nor external MCP
+tools, **a ReadOnly turn raises no approval card of any kind** and
 therefore never runs the mutation safety judge. The chat panel's approval card
 consequently carries no role gate. Memory tools are disabled for every role
 (#0346); their write implementation stays in the protected set.

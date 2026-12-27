@@ -1163,6 +1163,11 @@ class ChatSessionUpdate(BaseModel):
     tools_enabled: bool | None = None
 
 
+class ChatMcpApprovalOut(BaseModel):
+    id: str
+    name: str
+
+
 class ChatSessionOut(BaseModel):
     id: int
     uid: uuid.UUID
@@ -1176,6 +1181,7 @@ class ChatSessionOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     message_count: int = 0
+    mcp_approvals: list[ChatMcpApprovalOut] = Field(default_factory=list)
 
 
 class ChatToolCallOut(BaseModel):

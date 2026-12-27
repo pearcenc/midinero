@@ -7,7 +7,13 @@
  * dispatches `token` / `done` / `error` events to `onEvent`.
  */
 import { jsonInit, request } from './client'
-import type { ChatMessage, ChatSession, ChatUpload, WebCitation } from './types'
+import type {
+  ChatMcpApproval,
+  ChatMessage,
+  ChatSession,
+  ChatUpload,
+  WebCitation,
+} from './types'
 
 export type ToolActivityEvent = {
   type: 'tool'
@@ -31,6 +37,8 @@ export type ApprovalRequestEvent = {
   changes: { columns: string[]; rows: string[][]; selectionIds?: string[] }
   safety_verdict: string
   requires_care?: boolean
+  mcp_service?: ChatMcpApproval
+  mcp_session_id?: number
 }
 export type ToolResultEvent = {
   type: 'tool_result'
@@ -165,13 +173,26 @@ export function closeMessageStream(sessionId: number): void {
 export async function approveGrant(
   grantId: string,
   selectionIds?: string[],
+  approveForChat = false,
 ): Promise<void> {
   await request(
     `/api/chat/grants/${grantId}/approved`,
-    selectionIds
-      ? jsonInit('POST', { selection_ids: selectionIds })
+    selectionIds || approveForChat
+      ? jsonInit('POST', {
+          selection_ids: selectionIds,
+          approve_for_chat: approveForChat || undefined,
+        })
       : { method: 'POST' },
   )
+}
+
+export async function revokeMcpApproval(
+  sessionId: number,
+  serviceId: string,
+): Promise<void> {
+  await request(`/api/chat/sessions/${sessionId}/mcp-approvals/${serviceId}`, {
+    method: 'DELETE',
+  })
 }
 
 /** Deny a pending write-grant; the write tool reports "not approved". */

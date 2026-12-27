@@ -892,7 +892,9 @@ async def update_chat_mcp_service(
     services = await list_chat_mcp_services()
     if not any(item.id == service_id for item in services):
         raise HTTPException(404, "MCP service not found")
-    service = chat_mcp.Service(id=service_id, **body.model_dump())
+    service = chat_mcp.Service(
+        id=service_id, revision=uuid.uuid4().hex, **body.model_dump()
+    )
     _save_chat_mcp_services(
         [service if item.id == service_id else item for item in services]
     )
