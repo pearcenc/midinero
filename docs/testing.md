@@ -296,6 +296,42 @@ whose migration fails reopening the previous file with its data; and an old
 file backed up before its upgrade, Open… refusing that backup, and restoring it
 taking no second backup.
 
+### Unattended chat workflows (#0490)
+
+`test_chat_playbook_workflows.py` starts the app and a controlled MCP gateway
+on ephemeral loopback ports. Each test migrates a fresh `workflows.test.db`
+and uses its own `*.test.json` settings. Pydantic AI calls a scripted local
+model through the normal chat agent build. The fixture driver posts messages,
+reads SSE and submits approvals through the app APIs. The gateway implements
+the verified Playwright capture contract with session-scoped
+`browser_capture_downloads`, `resources/list` and binary `resources/read`.
+It simulates sign-in and MFA without opening a real browser or using a live
+institution, credentials, a model provider, or manual interaction.
+
+- **Statement handoff.** The cold fixture reaches one MCP review and asks
+  for a procedure after two model requests. The warmed fixture recalls the
+  approved revision, makes four authorized browser calls without per-call
+  prompts, and reaches one attachment review in five model requests. The
+  driver compares the ordinary preview with a direct upload and commits it
+  separately. It checks the matched account, dates, exact rows and repeat
+  warning. A second commit adds zero rows. The script exercises invalid,
+  oversized and interrupted responses, expired capture, cancellation,
+  changed registration, foreign selection, wrong tab and stale browser
+  controls. It checks that synthetic PII and resource handles stay out of
+  model requests and logs.
+- **Monthly reconciliation.** The cold fixture reads a balance and asks
+  which check to run. The warm fixture uses three model requests and two
+  reads to report a 25-cent discrepancy across three January entries,
+  without altering the ledger. A separately reviewed revision changes the
+  report order on the next fresh turn. Other accounts and months are seeded
+  with distractor entries. The driver checks explicit, alias and local text
+  recall, scope and access gates, and stale or expired draft decisions.
+
+The separate policy and curation assertions cover registration scope, tool
+exceptions, dispatch rechecks, restart and database-binding behavior,
+archive/republish concurrency, and stale references. These tests run under
+`make backend-test` alongside the browser, frontend and documentation gates.
+
 ## Reduced real-export fixtures
 
 Some derivations are only worth trusting against the shape of the data they

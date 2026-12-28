@@ -51,6 +51,7 @@ function edit(service?: ChatMcpService) {
         transport: service.transport,
         tools: [...service.tools],
         enabled: service.enabled,
+        capture_downloads: service.capture_downloads,
       }
     : { name: '', url: '', transport: 'streamable_http', tools: [], enabled: false }
 }
@@ -74,7 +75,14 @@ function save() {
   const current = draft.value
   if (!current) return
   void run(async () => {
-    const saved = await saveChatMcpService(current, editingId.value)
+    const saved = await saveChatMcpService(
+      current.capture_downloads &&
+        (current.transport !== 'streamable_http' ||
+          !current.tools.includes('browser_capture_downloads'))
+        ? { ...current, capture_downloads: false }
+        : current,
+      editingId.value,
+    )
     services.value = [
       ...services.value.filter((service) => service.id !== saved.id),
       saved,
@@ -164,6 +172,15 @@ function remove() {
           {{ tool }}
         </label>
       </fieldset>
+      <label
+        v-if="
+          draft.transport === 'streamable_http' &&
+          draft.tools.includes('browser_capture_downloads')
+        "
+      >
+        <input v-model="draft.capture_downloads" type="checkbox" />
+        Enable reviewed Playwright download handoff
+      </label>
       <label><input v-model="draft.enabled" type="checkbox" /> Enabled in chat</label>
       <div class="actions">
         <button class="mn-btn" type="submit">Save</button>

@@ -646,3 +646,48 @@ it('asks to open the import only for the stream and selected session', async () 
   })
   await store.send('import this')
 })
+
+it('keeps a running turn and its approvals with the chat that started it', async () => {
+  setActivePinia(createPinia())
+  vi.resetAllMocks()
+  const store = useChatStore()
+  store.activeSessionId = 5
+  let finish = () => {}
+  let emit: Parameters<typeof sendMessage>[2] = () => {}
+  vi.mocked(sendMessage).mockImplementation(async (_id, _content, onEvent) => {
+    emit = onEvent
+    onEvent({ type: 'turn_started', turn_id: 17 })
+    await new Promise<void>((resolve) => {
+      finish = resolve
+    })
+  })
+  vi.mocked(listMessages).mockResolvedValue([
+    {
+      id: 12,
+      role: 'assistant',
+      content: 'Another chat',
+      created_at: '2026-01-01T00:00:00Z',
+    },
+  ])
+  const running = store.send('First chat')
+  await store.selectSession(6)
+  expect(store.messages.map((message) => message.content)).toEqual(['Another chat'])
+  emit({
+    type: 'approval_request',
+    grantId: 'waiting',
+    tool: 'browser_click',
+    description: 'Review click',
+    changes: { columns: ['Tool'], rows: [['browser_click']] },
+    safety_verdict: 'allow',
+    mcp_session_id: 5,
+  })
+  await store.stop()
+  expect(cancelTurn).not.toHaveBeenCalled()
+  await store.selectSession(5)
+  expect(store.pendingApprovals[0]?.grantId).toBe('waiting')
+  expect(store.messages[0]?.content).toBe('First chat')
+  emit({ type: 'done', message_id: 15, content: 'First chat finished' })
+  finish()
+  await running
+  expect(store.messages.at(-1)?.content).toBe('First chat finished')
+})

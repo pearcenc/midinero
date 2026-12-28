@@ -48,7 +48,14 @@ backend/                    uv-managed FastAPI service (Python 3.14)
     services.py             domain orchestration
     repositories.py         the SQLAlchemy data-access layer
     money.py                seed derivation module (pure, tested to 100%)
-    memory.py               memory validation, framing, FTS5 query tokenising (pure)
+    memory.py               legacy memory validation, framing, FTS5 query tokenising
+    playbook_content.py     structured, bounded procedure content
+    playbook_store.py       versioned procedures and local search
+    playbook_recall.py      scope resolution before the model plans
+    playbook_learning.py    reviewed proposals from safe tool outcomes
+    chat_policies.py        durable external tool policy and change history
+    chat_capture.py         approved Playwright resource handoff
+    chat_attachment_store.py ordinary chat file storage shared with capture
     grid_layouts.py         what a saved grid layout may hold (pure, #0437)
     columns.py              exact-decimal column types over app/money.py (#0302)
     autolabel.py            import single-label payee consensus (pure)
@@ -601,14 +608,13 @@ listens on a pipe name or a port. `scripts/build_payload.py` copies the
 harness and the verified Pyodide files into the payload, and
 `scripts/check_payload.py` re-verifies every digest.
 
-**Agent memory access is disabled (#0346).** No agent build registers or
-advertises `remember` or `search_memories`, and neither is allowlisted. Stored
-memories are not injected into model requests. Shared guidance explains that
-storage and recall are unavailable without claiming a write or approval.
-The memory tool implementations, safety/approval mechanics, repository
-operations, schema, and SQLite FTS5 index and triggers exist but no agent uses
-them. Search is local FTS5 over `memories.content`, ranked by `bm25`, and
-Settings has a read-only memory viewer.
+**Playbooks provide procedural memory in Admin chat with Data access.** Their
+approved active revisions live with the books and are selected before planning.
+Admin publication and verified use are reviewed through the app. Playbooks
+guide the current task without granting authority. The legacy fact,
+preference and goal rows keep their read API and FTS5 index. Neither legacy
+memory tool is registered and those rows are outside automatic recall.
+See [Agentic memories](ai-chat.md#agentic-memories).
 
 ### Durable turn ownership and tool audit
 
@@ -901,7 +907,9 @@ The rest group into families:
   [Occurrence amounts](#occurrence-amounts-one-writable-location-per-fact).
 * **AI chat** — `chat_sessions`, `chat_turns`, `chat_messages`,
   `chat_uploads`, `chat_tool_calls`, `chat_reports`, `chat_report_revisions`,
-  and `memories` (full-text indexed by the `memories_fts` FTS5 table, #0327).
+  and `memories` (full-text indexed by `memories_fts`, #0327). Playbook
+  revisions, drafts and the active-only `playbooks_fts` index are per database.
+  The database also holds tool policy rules and their structured audit events.
   See [`ai-chat.md`](ai-chat.md) and
   [Report document storage](#report-document-storage).
 * **Operational** — `application_settings`, the single-row per-file settings
@@ -1272,7 +1280,7 @@ is app-wide** (#0425):
 |---|---|---|
 | `app/config.py` (environment) | connections, the authorization boundary, safety bounds — below | a running process must not rewrite them |
 | the database's `application_settings` row (**per file**) | `local_timezone`, `query_financial_data_enabled` | the date basis of these books; whether the agent may query these books |
-| the settings file (**app-wide**) | every other runtime setting, `help_dismissals`, `active_model_source`, `custom_model_sources`, `chat_mcp_services`, `sandbox_backend`, `env_settings_adopted_at` | the machine, the provider and the person; opening a file must not point chat at another endpoint, change the port, or turn off the localhost token |
+| the settings file (**app-wide**) | every other runtime setting, `help_dismissals`, `active_model_source`, `custom_model_sources`, `chat_mcp_services`, `chat_policy_installation`, `sandbox_backend`, `env_settings_adopted_at` | the machine, the provider and the person; opening a file must not point chat at another endpoint, change the port, or turn off the localhost token |
 | the database's `mcp_access` table (**per file**) | container MCP token verifier (#0481) | access belongs to the database served by the container |
 | the database's `grid_layouts` table (**per file**) | each data grid's column order, hidden columns and widths (#0437) | the one person-level exception: layouts travel with the books — below |
 
@@ -1555,6 +1563,7 @@ One endpoint reads and one writes:
 | `GET /api/settings/application` | every editable setting with its value, default, bounds, units, and whether *this* requester may change it |
 | `PATCH /api/settings/application` | a partial `{name: value}` write, validated whole before any of it is applied |
 | `GET /api/settings/system` | every **non-secret** setting, read live, with its effective value and source |
+| `/api/settings/playbooks` | search, inspect and curate versioned procedures, with Admin-only publication |
 | `GET /api/settings/memories` | the agent's remembered memories, read-only and paged (see [`ai-chat.md`](ai-chat.md)) |
 
 Validation fails at the request — a bad IANA zone or a non-positive timeout

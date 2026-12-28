@@ -13,7 +13,7 @@ fe: "frontend (Vue 3 + Vite + TS strict)" {
 routes: "route — app/api/*.py (HTTP only, no business logic)" {
   r1: "accounts, ledger, ledger_search, payees, labels"
   r2: "recurring, forecast, budget, imports, import_money"
-  r3: "chat (SSE + grants), settings, test_support"
+  r3: "chat (SSE + grants + tool policies), settings, playbooks, test_support"
   r4: "reports (reviewed session-scoped frames)"
 }
 
@@ -44,7 +44,7 @@ repo: "repository — app/repositories.py\nthe only layer that uses the app sess
 dbmod: "app/db.py\nSQLAlchemy async engine + session factory\nconnect pragmas: foreign_keys, WAL, busy_timeout,\nsynchronous=FULL, Unicode lower()"
 
 pg: "SQLite — one file (#0303)" {
-  public: "accounts (+ HELOC terms), heloc_snapshots,\nledger_entries, labels, recurring_*, chat_*, memories,\napplication_settings, money_import_record, …"
+  public: "accounts (+ HELOC terms), heloc_snapshots,\nledger_entries, labels, recurring_*, chat_*, memories, playbooks,\napplication_settings, money_import_record, …"
   rep: "agent_reporting_* curated views\naccounts (+ HELOC derivations), ledger_entries,\nrecurring_*, labels, payees, import/latest-import\n(app/reporting.py)"
 }
 

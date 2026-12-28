@@ -639,6 +639,7 @@ describe('SettingsView', () => {
       'AI Models and API',
       'AI Capabilities',
       'Chat MCP',
+      'Playbooks',
       'AI Advanced',
       'Imports',
       'Labels',

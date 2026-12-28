@@ -1163,12 +1163,6 @@ class ChatSessionUpdate(BaseModel):
     tools_enabled: bool | None = None
 
 
-class ChatMcpApprovalOut(BaseModel):
-    id: str
-    name: str
-    tool: str | None = None
-
-
 class ChatSessionOut(BaseModel):
     id: int
     uid: uuid.UUID
@@ -1182,7 +1176,6 @@ class ChatSessionOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     message_count: int = 0
-    mcp_approvals: list[ChatMcpApprovalOut] = Field(default_factory=list)
 
 
 class ChatToolCallOut(BaseModel):
@@ -1194,7 +1187,8 @@ class ChatToolCallOut(BaseModel):
     args: dict[str, object]
     kind: str  # read | write | search | page_read | report
     safety_verdict: str
-    human_decision: str  # approval | denied | timeout | none
+    human_decision: str  # approval | policy_approval | denied | timeout | none
+    approval_selection: dict[str, object] | None = None
     executed: bool
     terminal_status: str
     error_code: str | None = None
@@ -1204,6 +1198,8 @@ class ChatToolCallOut(BaseModel):
 class ChatMessageSend(BaseModel):
     # Text may be empty when the message carries attachments (#0414).
     content: str = ""
+    playbook_id: uuid.UUID | None = None
+    playbook_account_id: int | None = Field(default=None, gt=0)
     upload_ids: list[int] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")

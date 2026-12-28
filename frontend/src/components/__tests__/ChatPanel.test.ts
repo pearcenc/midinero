@@ -8,7 +8,7 @@ import {
   deleteUpload,
   listMessages,
   listSessions,
-  revokeMcpApproval,
+  getToolPolicies,
   sendMessage,
   updateSession,
   uploadFiles,
@@ -25,7 +25,7 @@ vi.mock('@/api/chat', () => ({
   denyGrant: vi.fn(),
   listMessages: vi.fn(),
   listSessions: vi.fn(),
-  revokeMcpApproval: vi.fn(),
+  getToolPolicies: vi.fn(),
   sendMessage: vi.fn(),
   updateSession: vi.fn(),
   uploadFiles: vi.fn(),
@@ -525,12 +525,17 @@ describe('ChatPanel', () => {
   })
 
   it.each(['service', 'tool'] as const)(
-    'approves an MCP %s for this chat and exposes revocation',
+    'approves an MCP %s for this chat and exposes the manager',
     async (scope) => {
       vi.mocked(listSessions).mockResolvedValue([session({ tools_enabled: true })])
       vi.mocked(listMessages).mockResolvedValue([])
       vi.mocked(approveGrant).mockResolvedValue(undefined)
-      vi.mocked(revokeMcpApproval).mockResolvedValue(undefined)
+      vi.mocked(getToolPolicies).mockResolvedValue({
+        enabled: true,
+        services: [],
+        builtins: [],
+        history: [],
+      })
       const { wrapper, store } = await mountPanel()
       await store.openChat(5)
       await flushPromises()
@@ -552,20 +557,126 @@ describe('ChatPanel', () => {
       await wrapper.get(`[data-test="${button}"]`).trigger('click')
       await flushPromises()
       expect(approveGrant).toHaveBeenCalledWith('browser', undefined, scope)
-      const label = scope === 'tool' ? 'Laptop · browser_click' : 'Laptop'
-      const revokeLabel = scope === 'tool' ? 'Laptop browser_click' : 'Laptop'
-      expect(wrapper.get('[data-test="mcp-chat-approval"]').text()).toContain(
-        `${label} approved for this chat`,
-      )
-      await wrapper
-        .get(`[aria-label="Revoke ${revokeLabel} chat approval"]`)
-        .trigger('click')
+      await wrapper.get('[aria-label="Tool approvals"]').trigger('click')
       await flushPromises()
-      const args = scope === 'tool' ? [5, 'laptop', 'browser_click'] : [5, 'laptop']
-      expect(revokeMcpApproval).toHaveBeenCalledWith(...args)
-      expect(wrapper.find('[data-test="mcp-chat-approval"]').exists()).toBe(false)
+      expect(getToolPolicies).toHaveBeenCalledWith(5)
+      expect(wrapper.text()).toContain('Tool approvals')
     },
   )
+
+  it('keeps a queued exact-call review and draft while managing tool policies', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session({ tools_enabled: true })])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(getToolPolicies).mockResolvedValue({
+      enabled: true,
+      builtins: [{ name: 'update_ledger_entry', review: true }],
+      history: [],
+      services: [
+        {
+          id: 'laptop',
+          name: 'Laptop',
+          revision: 'r1',
+          exceptions: 1,
+          enabled: true,
+          policy: {
+            tool: null,
+            mode: 'always',
+            direct: true,
+            inherited: false,
+            availability: 'unknown',
+            durable_allow: true,
+          },
+          tools: [
+            {
+              tool: 'browser_click',
+              mode: 'prompt',
+              direct: true,
+              inherited: false,
+              availability: 'unavailable',
+              durable_allow: false,
+            },
+            {
+              tool: 'browser_snapshot',
+              mode: 'always',
+              direct: false,
+              inherited: true,
+              availability: 'unknown',
+              durable_allow: false,
+            },
+          ],
+        },
+      ],
+    })
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    await wrapper.get('textarea').setValue('Keep this draft')
+    store.pendingApprovals.push({
+      type: 'approval_request',
+      grantId: 'pending',
+      tool: 'external_click',
+      description: 'Review browser click',
+      changes: { columns: ['Tool'], rows: [['browser_click']] },
+      safety_verdict: 'allow',
+      mcp_service: { id: 'laptop', name: 'Laptop' },
+      mcp_session_id: 5,
+    })
+    await wrapper.get('[aria-label="Tool approvals"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('1 exception')
+    expect(wrapper.text()).toContain('From service')
+    expect(wrapper.text()).toContain('Unavailable')
+    expect(wrapper.get('[data-test="approval-list"]').attributes('style')).toContain(
+      'display: none',
+    )
+    await wrapper.get('button[aria-label="Tool approvals"]').trigger('click')
+    await flushPromises()
+    expect(
+      wrapper.get('[data-test="approval-list"]').attributes('style') ?? '',
+    ).not.toContain('display: none')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe(
+      'Keep this draft',
+    )
+    expect(store.pendingApprovals).toHaveLength(1)
+  })
+
+  it('requires one explicit file selection with its initiating chat and turn', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session({ tools_enabled: true })])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(approveGrant).mockResolvedValue(undefined)
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    store.pendingApprovals.push({
+      type: 'approval_request',
+      grantId: 'capture',
+      tool: 'attach_mcp_resource',
+      approval_kind: 'attachment',
+      mcp_session_id: 5,
+      turn_id: 11,
+      description: 'Attach captured file',
+      changes: {
+        columns: ['Source', 'File', 'Size', 'Destination'],
+        rows: [
+          ['Laptop', 'statement.qfx', '1 KB', 'Chat 5'],
+          ['Laptop', 'notes.csv', '30 B', 'Chat 5'],
+        ],
+        selectionIds: ['statement-id', 'notes-id'],
+      },
+      safety_verdict: 'allow',
+    })
+    await flushPromises()
+    const action = wrapper.get('[data-test="approval-approve"]')
+    expect(action.text()).toBe('Attach and review')
+    expect(action.attributes('disabled')).toBeDefined()
+    await wrapper.get('[aria-label="Select notes.csv"]').setValue(true)
+    await action.trigger('click')
+    await flushPromises()
+    expect(approveGrant).toHaveBeenCalledWith('capture', ['notes-id'], undefined, {
+      chat_session_id: 5,
+      chat_turn_id: 11,
+    })
+  })
 
   it('always exposes batch label names even when its table contains only payees', async () => {
     vi.mocked(listSessions).mockResolvedValue([session()])

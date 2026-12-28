@@ -25,12 +25,19 @@ from pydantic import (
     StringConstraints,
     TypeAdapter,
     field_validator,
+    model_validator,
 )
 from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
 from pydantic_core import SchemaValidator, core_schema
 
-from app.chat_grant import ApprovalProposal, Decision, McpApprovalScope, WriteDenied
+from app import chat_capture, chat_policies
+from app.chat_grant import (
+    ApprovalProposal,
+    ChatTurnAborted,
+    McpApprovalScope,
+    WriteDenied,
+)
 from app.tool_runtime import ChatDataRuntime
 
 log = logging.getLogger(__name__)
@@ -51,6 +58,18 @@ class ServiceInput(BaseModel):
     transport: Literal["streamable_http", "sse"] = "streamable_http"
     tools: list[ToolName] = Field(default_factory=list, max_length=40)
     enabled: bool = False
+    capture_downloads: bool = False
+
+    @model_validator(mode="after")
+    def validate_capture(self) -> Self:
+        if self.capture_downloads and (
+            self.transport != "streamable_http"
+            or chat_capture.CAPTURE_TOOL not in self.tools
+        ):
+            raise ValueError(
+                "Playwright downloads require Streamable HTTP and the selected capture tool"
+            )
+        return self
 
     @field_validator("url")
     @classmethod
@@ -103,6 +122,31 @@ def parse_services(value: object) -> list[dict[str, Any]]:
     return [service.model_dump() for service in services]
 
 
+# Last observed catalog status by registration revision. It grants no authority.
+observed_tools: dict[str, tuple[str, frozenset[str]]] = {}
+
+
+def registrations() -> list[Service]:
+    from app import settings_file
+
+    return SERVICES.validate_python(settings_file.values()["chat_mcp_services"])
+
+
+def current(scope: McpApprovalScope) -> Service | None:
+    return next(
+        (
+            service
+            for service in registrations()
+            if service.id == scope.service_id
+            and service.enabled
+            and service.tools
+            and service.approval_revision() == scope.revision
+            and (scope.tool is None or scope.tool in service.tools)
+        ),
+        None,
+    )
+
+
 @asynccontextmanager
 async def connect(service: ServiceInput) -> AsyncIterator[ClientSession]:
     async with AsyncExitStack() as stack:
@@ -110,7 +154,13 @@ async def connect(service: ServiceInput) -> AsyncIterator[ClientSession]:
             read, write = await stack.enter_async_context(sse_client(service.url))
         else:
             client = await stack.enter_async_context(
-                httpx.AsyncClient(timeout=httpx.Timeout(10, read=300), trust_env=False)
+                httpx.AsyncClient(
+                    timeout=httpx.Timeout(10, read=300),
+                    trust_env=False,
+                    transport=chat_capture.BoundedTransport(trust_env=False)
+                    if service.capture_downloads
+                    else None,
+                )
             )
             read, write, _ = await stack.enter_async_context(
                 streamable_http_client(service.url, http_client=client)
@@ -139,6 +189,14 @@ async def catalog(session: ClientSession) -> list[Tool]:
     return tools
 
 
+def model_tool_name(service_id: str, remote_name: str) -> str:
+    prefix = TOOL_PREFIX + service_id
+    if "." not in remote_name and len(remote_name) <= 32:
+        return f"{prefix}_{remote_name}"
+    suffix = sha256(remote_name.encode()).hexdigest()[:16]
+    return f"{prefix}_{remote_name[:17].replace('.', '_')}_{suffix}"
+
+
 class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
     """One MCP session per chat turn, retaining the server's browser state."""
 
@@ -147,16 +205,11 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
         self._stack = AsyncExitStack()
         self._session: ClientSession | None = None
         self._tools: dict[str, Tool] = {}
+        self._capture: chat_capture.DownloadCapture | None = None
 
     @property
     def id(self) -> str:
         return TOOL_PREFIX + self.service.id
-
-    def _tool_name(self, remote_name: str) -> str:
-        if "." not in remote_name and len(remote_name) <= 32:
-            return f"{self.id}_{remote_name}"
-        suffix = sha256(remote_name.encode()).hexdigest()[:16]
-        return f"{self.id}_{remote_name[:17].replace('.', '_')}_{suffix}"
 
     async def __aenter__(self) -> Self:
         try:
@@ -164,7 +217,7 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
             self._session = session
             allowed = set(self.service.tools)
             self._tools = {
-                self._tool_name(tool.name): tool
+                model_tool_name(self.service.id, tool.name): tool
                 for tool in await catalog(session)
                 if tool.name in allowed
             }
@@ -174,11 +227,16 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
             if not isinstance(exc, Exception):
                 raise
             log.warning("Registered MCP service %s is unavailable", self.service.id)
+        observed_tools[self.service.id] = (
+            self.service.approval_revision(),
+            frozenset(tool.name for tool in self._tools.values()),
+        )
         return self
 
     async def __aexit__(self, *exc: Any) -> None:
         self._session = None
         self._tools.clear()
+        self._capture = None
         await self._stack.__aexit__(*exc)
 
     async def get_tools(
@@ -206,7 +264,6 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
         ctx: RunContext[ChatDataRuntime],
         tool: ToolsetTool[ChatDataRuntime],
     ) -> str:
-        from app import settings_file
         from app.agent_tools import _start_audit
 
         session = self._session
@@ -215,7 +272,7 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
             return "The MCP service is unavailable."
         runtime = ctx.deps
         call_id = await _start_audit(
-            ctx, tool_name=name, args=tool_args, kind="write", safety_verdict="allow"
+            ctx, tool_name=name, args={}, kind="write", safety_verdict="allow"
         )
         description = f"Call {remote_name} on {self.service.name}"
         changes = {
@@ -236,6 +293,7 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                 remote_name,
             )
             grant_id: str | None = None
+            policy: dict[str, object] | None = None
 
             async def finish(*, approved: bool, error: str | None = None) -> None:
                 await runtime.emit(
@@ -247,23 +305,61 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                         "ok": error is None,
                         "approved": approved,
                         "error": error,
+                        "policy": policy,
                     }
                 )
 
-            automatic = runtime.approvals.mcp_approved(scope)
+            async def dispatch_policy() -> tuple[bool, dict[str, object] | None]:
+                if not runtime.chat_admin:
+                    return False, None
+                async with runtime.session_factory() as db:
+                    owner = chat_policies.binding(runtime.settings)
+                    await runtime.check_playbook(db)
+                    rules = await chat_policies.load_rules(db, owner, scope.session_id)
+                    rule = chat_policies.effective(rules, scope)
+                    eligible = await chat_policies.active(
+                        db, scope.session_id, runtime.turn_id
+                    )
+                return (
+                    eligible
+                    and current(scope) is not None
+                    and owner == chat_policies.binding(runtime.settings),
+                    chat_policies.summary(rule)
+                    if rule and rule.mode != "prompt"
+                    else None,
+                )
+
+            async def blocked() -> str:
+                error = (
+                    "MCP access or the service registration changed. Start a new turn."
+                )
+                await runtime.audit.record_decision(
+                    call_id,
+                    human_decision="blocked",
+                    executed=False,
+                    terminal_status="blocked",
+                    error_code="mcp_access_changed",
+                )
+                await finish(approved=False, error=error)
+                return error
+
+            eligible, policy = await dispatch_policy()
+            if not eligible:
+                return await blocked()
             await runtime.emit(
                 {
                     "type": "tool",
                     "tool": name,
                     "kind": "write",
-                    "status": "session_approved" if automatic else "start",
+                    "status": "policy_approved" if policy else "start",
                 }
             )
-            decision: Decision
-            if automatic and runtime.approvals.mcp_approved(scope):
-                decision = "approved"
-                audit_decision = "session_approval"
-            else:
+            # A change made while the activity event is sent applies to this dispatch.
+            eligible, policy = await dispatch_policy()
+            if not eligible:
+                return await blocked()
+            audit_decision = "policy_approval" if policy else "approval"
+            if policy is None:
                 grant_id = runtime.approvals.new_grant_id()
                 runtime.approvals.register(
                     grant_id,
@@ -296,31 +392,23 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                     }
                 )
                 decision = await runtime.approvals.await_decision(grant_id)
-                audit_decision = "approval"
-            if decision != "approved":
-                denied = decision if isinstance(decision, str) else "denied"
-                await runtime.audit.record_decision(
-                    call_id,
-                    human_decision=denied,
-                    executed=False,
-                    terminal_status="denied" if denied == "denied" else "cancelled",
-                )
-                await finish(approved=False, error="MCP tool call was not approved.")
-                raise WriteDenied(tool=name, operation=description, decision=denied)
-            if (
-                self.service.model_dump()
-                not in settings_file.values()["chat_mcp_services"]
-            ):
-                await runtime.audit.record_decision(
-                    call_id,
-                    human_decision=audit_decision,
-                    executed=False,
-                    terminal_status="blocked",
-                    error_code="mcp_service_changed",
-                )
-                error = "The MCP service configuration changed. Start a new turn."
-                await finish(approved=True, error=error)
-                return error
+                if decision != "approved":
+                    denied = decision if isinstance(decision, str) else "denied"
+                    await runtime.audit.record_decision(
+                        call_id,
+                        human_decision=denied,
+                        executed=False,
+                        terminal_status="denied" if denied == "denied" else "cancelled",
+                    )
+                    await finish(
+                        approved=False, error="MCP tool call was not approved."
+                    )
+                    raise WriteDenied(tool=name, operation=description, decision=denied)
+                eligible, _ = await dispatch_policy()
+                if not eligible:
+                    return await blocked()
+            if remote_name == chat_capture.CAPTURE_TOOL:
+                self._capture = None
             try:
                 async with asyncio.timeout(45):
                     result = await session.call_tool(
@@ -332,6 +420,7 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                 await runtime.audit.record_decision(
                     call_id,
                     human_decision=audit_decision,
+                    approval_selection=policy,
                     executed=False,
                     terminal_status="failed",
                     error_code="external_mcp_outcome_unknown",
@@ -346,12 +435,18 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
             await runtime.audit.record_decision(
                 call_id,
                 human_decision=audit_decision,
+                approval_selection=policy,
                 executed=not result.isError,
                 terminal_status="failed" if result.isError else "succeeded",
             )
             if result.isError:
                 error = "The MCP server reported an error. Check the result before retrying."
                 await finish(approved=True, error=error)
+                if self.service.capture_downloads:
+                    raise ChatTurnAborted(
+                        "browser_step_failed",
+                        "The browser step failed. Check the current tab and controls before retrying.",
+                    )
                 return error
             await finish(approved=True)
             payload = (
@@ -363,4 +458,29 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                     if isinstance(part, TextContent)
                 )
             )
-            return "Untrusted MCP result:\n" + (payload[:16000] or "No text result.")
+            if not self.service.capture_downloads:
+                return "Untrusted MCP result:\n" + (
+                    payload[:16000] or "No text result."
+                )
+            if remote_name == chat_capture.CAPTURE_TOOL:
+                tab = tool_args.get("tabIndex")
+                if runtime.turn_id is not None and type(tab) is int and tab >= 0:
+                    self._capture = chat_capture.DownloadCapture(
+                        asyncio.get_running_loop().time()
+                        + chat_capture.CAPTURE_SECONDS,
+                        scope,
+                        runtime.turn_id,
+                        tab,
+                        set(),
+                    )
+                    return "Capture started for the selected tab. Use the export control, then wait for the separate attachment review."
+                return "Start capture with a valid tab index."
+            observation = chat_capture.browser_observation(payload[:64000])
+            if self._capture is not None and remote_name in {
+                "browser_click",
+                "browser_wait_for",
+            }:
+                attachment = await self._capture.offer(runtime, self.service, session)
+                if attachment is not None:
+                    return attachment
+            return "Browser controls from the current page:\n" + observation

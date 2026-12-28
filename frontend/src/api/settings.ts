@@ -130,6 +130,7 @@ export interface ChatMcpServiceInput {
   transport: 'streamable_http' | 'sse'
   tools: string[]
   enabled: boolean
+  capture_downloads?: boolean
 }
 
 export interface ChatMcpService extends ChatMcpServiceInput {

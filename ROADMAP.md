@@ -115,17 +115,6 @@ opt-in, and the sidecar owned by the shell across database switches.
 [Verify OFX account matching and duplicate detection](issues/0479-story-med-new-ofx-repeat-imports.md)
 across repeated, overlapping, and mixed QFX and OFX statements.
 
-### Browser statement handoff — #0482
-
-[Bring a browser-downloaded statement into chat import](issues/0482-story-med-new-browser-statement-handoff.md)
-after validating the laptop Playwright connection. Keep the ordinary chat
-attachment, import preview, and commit flow.
-
-### Manage tool approvals in chat — #0483
-
-[Manage tool approvals from the chat composer](issues/0483-story-med-new-chat-approval-management.md)
-with per-tool and per-service rules for this conversation or future chats.
-
 ### Deferred work — #0420, #0449
 
 - [Pyvisor upload transfer](issues/0420-story-low-new-pyvisor-upload-copy.md)

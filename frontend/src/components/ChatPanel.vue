@@ -10,22 +10,59 @@
  * (`openChat` / `createNewSession` / `selectSession`), not a `/chat/:id?`
  * route.
  */
-import { Bot, Paperclip, Plus, Send, Square, User } from '@lucide/vue'
+import {
+  BookOpen,
+  Bot,
+  Paperclip,
+  Plus,
+  Send,
+  ShieldCheck,
+  Square,
+  User,
+} from '@lucide/vue'
 import { useRouter } from 'vue-router'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import { useServerRefresh } from '@/stores/dataSync'
+import { useIdentityStore } from '@/stores/identity'
+import ChatToolApprovals from '@/components/ChatToolApprovals.vue'
+import ChatPlaybookDraft from '@/components/ChatPlaybookDraft.vue'
+import {
+  createPlaybookDraft,
+  listPlaybookDrafts,
+  listPlaybooks,
+  verifyPlaybookUse,
+} from '@/api/playbooks'
+import type { Playbook, PlaybookDraft } from '@/api/playbooks'
 import { useChatStore } from '@/stores/chat'
 import { deleteUpload, uploadFiles } from '@/api/chat'
 import type { ApprovalRequestEvent, McpChatApprovalScope } from '@/api/chat'
-import type { ChatMcpApproval, ChatMessage, ChatUpload, SubTurn } from '@/api/types'
+import type { ChatMessage, ChatUpload, SubTurn } from '@/api/types'
 import ChatSubTurnBubble from '@/components/ChatSubTurnBubble.vue'
 import ChatUploadChip from '@/components/ChatUploadChip.vue'
 import { renderChatContent, sanitizeChatUrl } from '@/utils/chatHtml'
 
 const store = useChatStore()
 const router = useRouter()
+const identity = useIdentityStore()
+const showToolApprovals = ref(false)
+const shield = ref<HTMLButtonElement>()
+const transcript = ref<HTMLElement>()
+let transcriptScroll = 0
+function openToolApprovals(): void {
+  transcriptScroll = transcript.value?.scrollTop ?? 0
+  showPlaybooks.value = false
+  store.playbookDraft = null
+  showToolApprovals.value = true
+}
+async function closeToolApprovals(): Promise<void> {
+  showToolApprovals.value = false
+  await nextTick()
+  if (transcript.value) transcript.value.scrollTop = transcriptScroll
+  shield.value?.focus()
+}
+
 useServerRefresh(
   () => store.refreshMessages(),
   'any',
@@ -156,17 +193,36 @@ watch(
   () => store.activeSessionId,
   () => {
     attachments.value = []
+    showToolApprovals.value = false
+    showPlaybooks.value = false
+    store.playbookDraft = null
+    selectedPlaybook.value = undefined
+    draftTarget.value = undefined
+    playbookStatus.value = ''
   },
 )
 
 const selectedChanges = ref<Record<string, string[]>>({})
+const viewingStream = computed(
+  () => streaming.value && store.streamSessionId === store.activeSessionId,
+)
+const visibleApprovals = computed(() =>
+  pendingApprovals.value.filter((item) => {
+    const owner = item.mcp_session_id ?? store.streamSessionId
+    return owner == null || owner === store.activeSessionId
+  }),
+)
 
 watch(
   pendingApprovals,
   (approvals) => {
     for (const approval of approvals) {
       const ids = approval.changes.selectionIds
-      if (ids && selectedChanges.value[approval.grantId] == null)
+      if (
+        ids &&
+        approval.approval_kind !== 'attachment' &&
+        selectedChanges.value[approval.grantId] == null
+      )
         selectedChanges.value[approval.grantId] = [...ids]
     }
   },
@@ -177,6 +233,77 @@ const hasActiveSession = computed(() => store.activeSessionId != null)
 const activeSession = computed(
   () => store.sessions.find((s) => s.id === store.activeSessionId) ?? null,
 )
+const showPlaybooks = ref(false)
+const playbooks = ref<Playbook[]>([])
+const drafts = ref<PlaybookDraft[]>([])
+const selectedPlaybook = ref<string>()
+const draftTarget = ref<string>()
+const playbookStatus = ref('')
+const playbookBusy = ref(false)
+const verifiedTurns = ref(new Set<number>())
+const playbookButton = ref<HTMLButtonElement>()
+
+async function openPlaybooks(): Promise<void> {
+  const id = store.activeSessionId
+  if (id == null) return
+  if (showPlaybooks.value) {
+    showPlaybooks.value = false
+    playbookButton.value?.focus()
+    return
+  }
+  showToolApprovals.value = false
+  store.playbookDraft = null
+  showPlaybooks.value = true
+  playbookBusy.value = true
+  try {
+    const [library, pending] = await Promise.all([
+      listPlaybooks(),
+      listPlaybookDrafts(id),
+    ])
+    if (id !== store.activeSessionId) return
+    playbooks.value = library.filter((entry) => !entry.archived)
+    drafts.value = pending
+  } catch (cause) {
+    if (id === store.activeSessionId) playbookStatus.value = String(cause)
+  } finally {
+    playbookBusy.value = false
+  }
+}
+
+async function draftPlaybook(): Promise<void> {
+  const id = store.activeSessionId
+  if (id == null || streaming.value) return
+  playbookBusy.value = true
+  try {
+    const draft = await createPlaybookDraft(id, undefined, draftTarget.value)
+    if (id === store.activeSessionId) store.playbookDraft = draft
+  } catch (cause) {
+    if (id === store.activeSessionId) playbookStatus.value = String(cause)
+  } finally {
+    playbookBusy.value = false
+  }
+}
+
+async function verifyUse(turn: number): Promise<void> {
+  const id = store.activeSessionId
+  if (id == null || verifiedTurns.value.has(turn)) return
+  try {
+    await verifyPlaybookUse(id, turn)
+    verifiedTurns.value.add(turn)
+  } catch (cause) {
+    if (id === store.activeSessionId) playbookStatus.value = String(cause)
+  }
+}
+
+function closeDraft(title?: string): void {
+  const id = store.playbookDraft?.id
+  store.playbookDraft = null
+  showPlaybooks.value = false
+  drafts.value = drafts.value.filter((item) => item.id !== id)
+  if (title) playbookStatus.value = `Saved playbook “${title}”.`
+  playbookButton.value?.focus()
+}
+
 /** Why the provider cannot search, when it cannot; the toggle is then inert (#0329). */
 const searchUnavailable = computed(() =>
   activeSession.value && activeSession.value.search_available === false
@@ -205,7 +332,10 @@ async function send(): Promise<void> {
   input.value = ''
   attachments.value = []
   composer.value?.focus()
-  await store.send(text, uploads)
+  const playbook = selectedPlaybook.value
+  selectedPlaybook.value = undefined
+  showPlaybooks.value = false
+  await store.send(text, uploads, playbook)
 }
 
 function onComposerEnter(event: KeyboardEvent): void {
@@ -238,16 +368,10 @@ async function onApprove(
   }
 }
 
-async function onRevokeService(approval: ChatMcpApproval): Promise<void> {
-  try {
-    await store.revokeServiceApproval(approval)
-  } catch (cause) {
-    store.error = cause instanceof Error ? cause.message : String(cause)
-  }
-}
-
 function onDeny(approval: ApprovalRequestEvent): void {
-  void store.deny(approval)
+  void store.deny(approval).catch((cause) => {
+    store.error = cause instanceof Error ? cause.message : String(cause)
+  })
 }
 
 /**
@@ -268,7 +392,7 @@ function changeRows(approval: ApprovalRequestEvent): string[][] {
 }
 
 function isSelectable(approval: ApprovalRequestEvent): boolean {
-  return approval.tool === 'set_labels_batch' && !!approval.changes.selectionIds?.length
+  return !!approval.changes.selectionIds?.length
 }
 
 function isSelected(approval: ApprovalRequestEvent, selectionId: string): boolean {
@@ -277,6 +401,10 @@ function isSelected(approval: ApprovalRequestEvent, selectionId: string): boolea
 
 function toggleSelection(approval: ApprovalRequestEvent, selectionId: string): void {
   const current = selectedChanges.value[approval.grantId] ?? []
+  if (approval.approval_kind === 'attachment') {
+    selectedChanges.value[approval.grantId] = [selectionId]
+    return
+  }
   selectedChanges.value[approval.grantId] = current.includes(selectionId)
     ? current.filter((id) => id !== selectionId)
     : [...current, selectionId]
@@ -365,38 +493,25 @@ onMounted(() => {
 
     <p v-if="error" class="mn-error" data-test="chat-error">{{ error }}</p>
 
-    <div v-if="activeSession?.mcp_approvals?.length" class="approval-list">
+    <div
+      v-if="visibleApprovals.length"
+      v-show="!showToolApprovals && !showPlaybooks && !store.playbookDraft"
+      class="approval-list"
+      data-test="approval-list"
+    >
       <div
-        v-for="service in activeSession.mcp_approvals"
-        :key="`${service.id}:${service.tool ?? ''}`"
-        class="approval-card approval-session"
-        data-test="mcp-chat-approval"
-      >
-        <span
-          >{{ service.name
-          }}<template v-if="service.tool"> · {{ service.tool }}</template> approved for
-          this chat</span
-        >
-        <button
-          type="button"
-          class="mn-btn"
-          :disabled="approving"
-          :aria-label="`Revoke ${service.name}${service.tool ? ` ${service.tool}` : ''} chat approval`"
-          @click="onRevokeService(service)"
-        >
-          Revoke
-        </button>
-      </div>
-    </div>
-
-    <div v-if="pendingApprovals.length" class="approval-list" data-test="approval-list">
-      <div
-        v-for="approval in pendingApprovals"
+        v-for="approval in visibleApprovals"
         :key="approval.grantId"
         class="approval-card"
         data-test="approval-card"
       >
-        <p class="approval-title">Approval needed</p>
+        <p class="approval-title">
+          {{
+            approval.approval_kind === 'attachment'
+              ? 'Attach a captured file'
+              : 'Approval needed'
+          }}
+        </p>
         <p
           v-if="needsApprovalDescription(approval)"
           class="approval-description"
@@ -416,9 +531,12 @@ onMounted(() => {
               <tr v-for="(row, i) in changeRows(approval)" :key="i">
                 <td v-if="isSelectable(approval)">
                   <input
-                    type="checkbox"
+                    :type="
+                      approval.approval_kind === 'attachment' ? 'radio' : 'checkbox'
+                    "
+                    :name="`selection-${approval.grantId}`"
                     :checked="isSelected(approval, approval.changes.selectionIds![i])"
-                    :aria-label="`Select change for ${row[1] ?? row[0]}`"
+                    :aria-label="`Select ${approval.approval_kind === 'attachment' ? row[1] : 'change for ' + (row[1] ?? row[0])}`"
                     data-test="approval-selection"
                     @change="
                       toggleSelection(approval, approval.changes.selectionIds![i])
@@ -449,7 +567,21 @@ onMounted(() => {
             data-test="approval-approve"
             @click="onApprove(approval)"
           >
-            {{ approval.mcp_service ? 'Approve once' : 'Approve' }}
+            {{
+              approval.approval_kind === 'attachment'
+                ? 'Attach and review'
+                : approval.mcp_service
+                  ? 'Approve once'
+                  : 'Approve'
+            }}
+          </button>
+          <button
+            v-if="approval.mcp_service && identity.canWrite"
+            type="button"
+            class="mn-btn"
+            @click="openToolApprovals"
+          >
+            Tool approvals
           </button>
           <button
             v-if="
@@ -498,7 +630,13 @@ onMounted(() => {
       </button>
     </div>
 
-    <div v-else class="chat-messages" data-test="chat-messages">
+    <div
+      v-else
+      v-show="!showToolApprovals && !showPlaybooks && !store.playbookDraft"
+      ref="transcript"
+      class="chat-messages"
+      data-test="chat-messages"
+    >
       <div
         v-for="message in messages"
         :key="message.id === -1 ? `pending-${message.created_at}` : message.id"
@@ -511,6 +649,35 @@ onMounted(() => {
           <Bot v-else :size="13" aria-hidden="true" />
           {{ message.role === 'user' ? 'You' : 'Assistant' }}
         </span>
+        <template
+          v-for="entry in message.activity?.filter(
+            (item) => item.type === 'playbook_recalled',
+          )"
+          :key="entry.playbook_id"
+        >
+          <p data-test="recalled-playbook">
+            Playbook {{ entry.title }} · revision {{ entry.revision }} · {{ entry.match
+            }}<br />{{ entry.scope }}
+          </p>
+          <button
+            v-if="
+              identity.canWrite &&
+              message.turn_id &&
+              message.id !== -1 &&
+              activeSession?.tools_enabled
+            "
+            class="mn-btn mn-btn--sm"
+            type="button"
+            :disabled="verifiedTurns.has(message.turn_id)"
+            @click="verifyUse(message.turn_id)"
+          >
+            {{
+              verifiedTurns.has(message.turn_id)
+                ? 'Outcome verified'
+                : 'Verify playbook outcome'
+            }}
+          </button>
+        </template>
         <div
           v-if="message.uploads?.length"
           class="chat-uploads"
@@ -596,11 +763,72 @@ onMounted(() => {
       </div>
     </div>
 
+    <ChatToolApprovals
+      v-if="showToolApprovals && activeSession"
+      :session-id="activeSession.id"
+      :tools-enabled="activeSession.tools_enabled"
+      @close="closeToolApprovals"
+    />
+
+    <ChatPlaybookDraft
+      v-if="store.playbookDraft"
+      :key="store.playbookDraft.id"
+      :draft="store.playbookDraft"
+      @close="closeDraft()"
+      @saved="closeDraft"
+    />
+    <section
+      v-else-if="showPlaybooks"
+      class="playbook-chooser"
+      aria-label="Chat playbooks"
+    >
+      <h3>Playbooks</h3>
+      <label>
+        Apply to the next message
+        <select v-model="selectedPlaybook" :disabled="playbookBusy">
+          <option :value="undefined">Find a matching playbook automatically</option>
+          <option v-for="item in playbooks" :key="item.id" :value="item.id">
+            {{ item.body.title }} · {{ item.body.scope }}
+          </option>
+        </select>
+      </label>
+      <label v-if="playbooks.length">
+        Draft a revision for
+        <select v-model="draftTarget" :disabled="playbookBusy">
+          <option :value="undefined">
+            New playbook or the procedure used in the latest task
+          </option>
+          <option v-for="item in playbooks" :key="item.id" :value="item.id">
+            {{ item.body.title }}
+          </option>
+        </select>
+      </label>
+      <p>
+        <button
+          class="mn-btn"
+          type="button"
+          :disabled="streaming || playbookBusy"
+          @click="draftPlaybook"
+        >
+          Draft from latest task
+        </button>
+      </p>
+      <ul v-if="drafts.length">
+        <li v-for="draft in drafts" :key="draft.id">
+          <button class="mn-btn" type="button" @click="store.playbookDraft = draft">
+            {{ draft.body.title }}
+          </button>
+        </li>
+      </ul>
+    </section>
+
     <footer class="chat-input-bar">
-      <p v-if="streaming" class="streaming" data-test="streaming">
+      <p v-if="playbookStatus" role="status">{{ playbookStatus }}</p>
+      <p v-if="viewingStream" class="streaming" data-test="streaming">
         <span class="spinner" aria-hidden="true" />
         Assistant is working… {{ streamingElapsedSeconds }}s
       </p>
+      <p v-else-if="streaming" role="status">Another chat has an active turn.</p>
       <div v-if="attachments.length" class="chat-uploads" data-test="chat-attachments">
         <ChatUploadChip
           v-for="attachment in attachments"
@@ -652,6 +880,31 @@ onMounted(() => {
         >
           <Paperclip :size="16" aria-hidden="true" />
         </button>
+        <button
+          v-if="identity.canWrite"
+          ref="shield"
+          type="button"
+          class="mn-btn"
+          aria-label="Tool approvals"
+          title="Tool approvals"
+          :aria-expanded="showToolApprovals"
+          :disabled="!hasActiveSession"
+          @click="showToolApprovals ? closeToolApprovals() : openToolApprovals()"
+        >
+          <ShieldCheck :size="16" aria-hidden="true" />
+        </button>
+        <button
+          v-if="identity.canWrite && activeSession?.tools_enabled"
+          ref="playbookButton"
+          type="button"
+          class="mn-btn"
+          title="Playbooks"
+          aria-label="Playbooks"
+          :aria-expanded="showPlaybooks"
+          @click="openPlaybooks"
+        >
+          <BookOpen :size="16" aria-hidden="true" />
+        </button>
         <input
           ref="fileInput"
           type="file"
@@ -661,7 +914,7 @@ onMounted(() => {
           @change="onPicked"
         />
         <button
-          v-if="!streaming"
+          v-if="!viewingStream"
           type="button"
           class="mn-btn mn-btn--primary"
           data-test="chat-send"
@@ -780,6 +1033,15 @@ onMounted(() => {
   justify-content: center;
   gap: 12px;
   color: var(--color-text-muted);
+}
+.playbook-chooser {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px;
+}
+.playbook-chooser select {
+  width: 100%;
 }
 .chat-messages {
   flex: 1;

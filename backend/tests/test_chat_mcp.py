@@ -18,10 +18,10 @@ from app import chat_mcp, settings_file
 from app.api import chat as chat_api
 from app.chat_grant import (
     ApprovalProposal,
-    McpApprovalScope,
     PendingApprovalBroker,
     WriteDenied,
 )
+from app.config import settings
 from app.db import SessionFactory
 from app.main import app
 from app.models import ChatTurnStatus
@@ -102,6 +102,10 @@ async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
             turn_id=turn_id,
             write_lock=asyncio.Lock(),
             emit=AsyncMock(),
+            chat_admin=True,
+            check_playbook=AsyncMock(),
+            settings=settings,
+            session_factory=SessionFactory,
         )
         toolset = chat_mcp.ChatMcpToolset(service)
         name = f"{toolset.id}_echo"
@@ -125,38 +129,12 @@ async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
             assert calls == []
         assert len(approvals_requested) == 1
         if decision in {"chat", "tool"}:
-            scope = McpApprovalScope(
-                session_id, service.id, service.approval_revision(), "echo"
-            )
-            assert broker.mcp_approved(scope)
-            assert broker.mcp_approved(
-                McpApprovalScope(
-                    session_id, service.id, service.approval_revision(), "hidden"
-                )
-            ) == (decision == "chat")
-            assert not broker.mcp_approved(
-                McpApprovalScope(
-                    session_id + 1, service.id, service.approval_revision()
-                )
-            )
-            assert not broker.mcp_approved(
-                McpApprovalScope(
-                    session_id, "another-service", service.approval_revision()
-                )
-            )
-            assert not broker.mcp_approved(
-                McpApprovalScope(session_id, service.id, "edited")
-            )
-            listed = (await client.get("/api/chat/sessions")).json()
-            assert next(row for row in listed if row["id"] == session_id)[
-                "mcp_approvals"
-            ] == [
-                {
-                    "id": service.id,
-                    "name": service.name,
-                    "tool": "echo" if decision == "tool" else None,
-                }
-            ]
+            policy_url = f"/api/chat/sessions/{session_id}/tool-policies"
+            state = (await client.get(policy_url)).json()["services"][0]
+            row = state["tools"][0]
+            assert row["mode"] == "session"
+            assert row["inherited"] == (decision == "chat")
+            assert row["direct"] == (decision == "tool")
 
             async with SessionFactory() as db:
                 await repo.finish_chat_turn(db, turn_id, ChatTurnStatus.COMPLETED)
@@ -169,7 +147,7 @@ async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
             assert len(approvals_requested) == 1
             assert (
                 runtime.audit.record_decision.await_args.kwargs["human_decision"]
-                == "session_approval"
+                == "policy_approval"
             )
 
             ordinary_grant = broker.new_grant_id()
@@ -188,12 +166,16 @@ async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
             )
             assert response.status_code == 422
 
-            revoked = await client.delete(
-                f"/api/chat/sessions/{session_id}/mcp-approvals/{service.id}",
-                params={"tool": "echo"} if decision == "tool" else None,
+            revoked = await client.put(
+                policy_url,
+                json={
+                    "service_id": service.id,
+                    "revision": service.approval_revision(),
+                    "tool": "echo" if decision == "tool" else None,
+                    "mode": "prompt",
+                },
             )
             assert revoked.status_code == 204
-            assert not broker.mcp_approved(scope)
             await agent.run("Call echo after revoke", deps=runtime)
             assert calls == ["hello", "hello", "hello"]
             assert len(approvals_requested) == 2

@@ -30,7 +30,7 @@ from sqlalchemy import Connection, create_engine, event, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from app.db import apply_connect_pragmas
-from app.models import Base, is_memory_fts_table
+from app.models import Base, is_app_fts_table
 from app.schema_version import head_revision
 
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -79,7 +79,7 @@ def test_a_fresh_file_reaches_head_through_the_chain(migrated: Path) -> None:
     assert stored == head_revision()
     # The chain extends the baseline rather than replacing it, which is the
     # property #0303 asked for and #0304 is the first use of.
-    assert head_revision() == "0034_mcp_access"
+    assert head_revision() == "0037_playbooks"
 
 
 #: Check constraints SQLAlchemy emits for a non-native ``Enum``. They are in the
@@ -109,7 +109,7 @@ NAMED_CHECK_CONSTRAINTS = frozenset(
 
 def _outside_the_fts_index(name: str | None, type_: str, _parents: object) -> bool:
     """The FTS5 table is migration-only DDL, not ``Base.metadata`` (#0327)."""
-    return not (type_ == "table" and is_memory_fts_table(name))
+    return not (type_ == "table" and is_app_fts_table(name))
 
 
 def test_the_migrated_schema_equals_the_orm_metadata(migrated: Path) -> None:

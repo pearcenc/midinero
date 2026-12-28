@@ -527,7 +527,7 @@ def test_memory_tools_absent_from_every_build(
     assert agent is not None
     assert not ({"remember", "search_memories"} & set(agent._function_toolset.tools))
     prompt = "".join(agent._system_prompts)
-    assert "memory storage and recall are unavailable" in prompt
+    assert "approved playbooks supplied for this request" in prompt
     assert "Never claim a memory was stored" in prompt
 
 

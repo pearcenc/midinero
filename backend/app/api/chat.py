@@ -24,20 +24,26 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated, cast
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict
+from pydantic_ai.toolsets import FunctionToolset
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.repositories as repo
 from app import (
     chat_mcp,
+    chat_policies,
     llm,
     model_catalog,
+    playbook_learning,
+    playbook_recall,
     runtime_settings,
     sandbox,
     settings_file,
@@ -45,8 +51,10 @@ from app import (
 )
 from app.agent import build_agent
 from app.api.chat_uploads import uploads_out
+from app.api.playbooks import draft_out
 from app.authz import read_safe, request_identity
-from app.chat_grant import ChatTurnAborted, PendingApprovalBroker
+from app.chat_attachment_store import captured_attachment
+from app.chat_grant import ChatTurnAborted, McpApprovalScope, PendingApprovalBroker
 from app.chat_service import (
     ChatRuntime,
     ChatTurnController,
@@ -65,8 +73,8 @@ from app.models import (
     ChatTurnStatus,
     ChatUpload,
 )
+from app.playbook_content import learning_requested
 from app.schemas import (
-    ChatMcpApprovalOut,
     ChatMessageOut,
     ChatMessageSend,
     ChatSessionCreate,
@@ -142,27 +150,7 @@ def _session_out(cs: ChatSession, *, message_count: int = 0) -> ChatSessionOut:
         created_at=cs.created_at,
         updated_at=cs.updated_at,
         message_count=message_count,
-        mcp_approvals=_mcp_approval_status(cs.id) if cs.tools_enabled else [],
     )
-
-
-def _mcp_approval_status(session_id: int) -> list[ChatMcpApprovalOut]:
-    scopes = _APPROVALS.mcp_approvals(session_id) if _APPROVALS is not None else ()
-    if not scopes:
-        return []
-    services = {
-        service.id: service
-        for service in chat_mcp.SERVICES.validate_python(
-            settings_file.values()["chat_mcp_services"]
-        )
-        if service.enabled
-    }
-    return [
-        ChatMcpApprovalOut(id=service.id, name=service.name, tool=scope.tool)
-        for scope in scopes
-        if (service := services.get(scope.service_id)) is not None
-        and scope.revision == service.approval_revision()
-    ]
 
 
 def _message_out(
@@ -297,9 +285,14 @@ async def update_session(
         raise HTTPException(status_code=404, detail="chat session not found")
     updates = body.model_dump(exclude_unset=True)
     await repo.update_chat_session(session, cs, updates)
-    await session.commit()
     if updates.get("tools_enabled") is False:
-        _approvals().revoke_mcp_approval(session_id)
+        await session.flush()
+        await chat_policies.clear_chat_rules(
+            session, session_id, "data_access_disabled"
+        )
+    await session.commit()
+    if updates.get("tools_enabled") is False and _APPROVALS is not None:
+        _APPROVALS.cancel_mcp(session_id)
     # ``updated_at`` is a server-side ``onupdate`` value, so refresh the object
     # after commit to avoid a lazy load of expired attributes (see create below).
     await session.refresh(cs)
@@ -318,8 +311,10 @@ async def delete_session(session_id: int, session: SessionDep) -> Response:
         raise HTTPException(status_code=404, detail="chat session not found")
     # Uploads are not kept after their chat is deleted (#0413).
     await repo.delete_chat_uploads(session, session_id)
+    await chat_policies.clear_chat_rules(session, session_id, "chat_archived")
     await session.commit()
-    _approvals().revoke_mcp_approval(session_id)
+    if _APPROVALS is not None:
+        _APPROVALS.cancel_mcp(session_id)
     # The chat's local sandbox folder, uploads included, goes with it (#0399).
     if chat_session is not None:
         sandbox.delete_session_folder(settings, chat_session.uid)
@@ -491,6 +486,7 @@ async def send_message(
             image_input_enabled=image_input_enabled,
         )
         deps.turn_active = controller.active
+        deps.chat_admin = identity.can_write
 
         # Read the message history in a short-lived session. The durable agent
         # task below opens its own session for persistence, so a write approved
@@ -517,8 +513,49 @@ async def send_message(
             is what lets a write approved later still finish this turn."""
             try:
                 async with asyncio.timeout(controller.total_timeout_seconds):
+                    if (
+                        identity.can_write
+                        and chat_session.tools_enabled
+                        and learning_requested(body.content)
+                    ):
+                        async with SessionFactory() as proposal_db:
+                            draft = await playbook_learning.create_draft(
+                                proposal_db, session_id, before_turn=turn.id
+                            )
+                            await proposal_db.commit()
+                            if draft is not None:
+                                await outbox.put(
+                                    {
+                                        "type": "playbook_draft",
+                                        "draft": draft_out(draft),
+                                    }
+                                )
+                        answer = (
+                            "Review the playbook draft and confirm the source outcome before saving."
+                            if draft is not None
+                            else "Complete a task in this chat before asking to save its procedure."
+                        )
+                        await outbox.put({"type": "done", "content": answer})
+                        return
+                    prompt = model_text
+                    if identity.can_write and chat_session.tools_enabled:
+                        async with SessionFactory() as lookup:
+                            recalled = await playbook_recall.recall(
+                                lookup,
+                                body.content,
+                                explicit=body.playbook_id,
+                                account_id=body.playbook_account_id,
+                            )
+                            if recalled is not None:
+                                await playbook_recall.check_references(lookup, recalled)
+                        if recalled is not None:
+                            await playbook_recall.check_services(recalled)
+                            deps.playbook = recalled
+                            await deps.check_playbook()
+                            await outbox.put(recalled.activity())
+                            prompt += recalled.model_note()
                     async for event in run_agent_response(
-                        chat_session, prior, model_text, runtime, deps=deps
+                        chat_session, prior, prompt, runtime, deps=deps
                     ):
                         await outbox.put(event)
             except TimeoutError:
@@ -582,6 +619,8 @@ async def send_message(
                             code = frame.get("error_code")
                             if isinstance(code, str):
                                 terminal_error_code = code
+                        if kind == "playbook_recalled":
+                            activity.append(dict(frame))
                         if kind == "tool_result":
                             # Completed tool call (tool + kind + outcome) — the
                             # memory trail the next turn replays (see
@@ -738,18 +777,140 @@ async def cancel_turn(
     return response
 
 
-@router.delete(
-    "/sessions/{session_id}/mcp-approvals/{service_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
-@read_safe
-async def revoke_mcp_approval(
-    session_id: int, service_id: str, session: SessionDep, tool: str | None = None
+class ToolPolicyInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    service_id: chat_mcp.ServiceId
+    revision: str
+    tool: chat_mcp.ToolName | None = None
+    mode: chat_policies.PolicyChange
+
+
+@router.get("/sessions/{session_id}/tool-policies")
+async def tool_policies(session_id: int, session: SessionDep) -> dict[str, object]:
+    from app.agent_tools import PROTECTED_WRITE_TOOL_NAMES, register_data_tools
+    from app.tool_runtime import ChatDataRuntime
+
+    chat = await repo.get_chat_session(session, session_id)
+    if chat is None:
+        raise HTTPException(404, "Chat session not found")
+    rules = await chat_policies.load_rules(
+        session, chat_policies.binding(settings), session_id
+    )
+    services = [
+        _service_policy_rows(service, rules, session_id, chat.tools_enabled)
+        for service in chat_mcp.registrations()
+    ]
+    builtin = FunctionToolset[ChatDataRuntime]()
+    stored = await repo.get_application_settings(session)
+    register_data_tools(
+        builtin,
+        sandbox_backend=sandbox.effective_backend(
+            settings_file.values()["sandbox_backend"], settings
+        ),
+        query_financial_data_enabled=stored.query_financial_data_enabled,
+        image_input_enabled=True,
+    )
+    return {
+        "enabled": chat.tools_enabled,
+        "services": services,
+        "builtins": [
+            {
+                "name": name,
+                "review": name in PROTECTED_WRITE_TOOL_NAMES or name == "open_import",
+            }
+            for name in sorted(builtin.tools)
+        ],
+        "history": await chat_policies.history(session, session_id),
+    }
+
+
+def _service_policy_rows(
+    service: chat_mcp.Service,
+    rules: chat_policies.Rules,
+    session_id: int,
+    enabled: bool,
+) -> dict[str, object]:
+    revision = service.approval_revision()
+    scope = McpApprovalScope(session_id, service.id, revision)
+    observed = chat_mcp.observed_tools.get(service.id)
+    known = observed[1] if observed is not None and observed[0] == revision else None
+    parent = chat_policies.direct(rules, scope)
+    eligible = enabled and service.enabled and bool(service.tools)
+
+    def row(tool: str | None) -> dict[str, object]:
+        direct = chat_policies.direct(rules, replace(scope, tool=tool))
+        active = direct or parent
+        advertised = bool(known) if tool is None else tool in (known or ())
+        availability = "unavailable"
+        if eligible:
+            availability = (
+                "unknown"
+                if known is None
+                else "available"
+                if advertised
+                else "unavailable"
+            )
+        durable = rules.get((service.id, revision, tool or "", 0))
+        return {
+            "tool": tool,
+            "mode": active.mode if active else "prompt",
+            "direct": direct is not None,
+            "inherited": direct is None and parent is not None and tool is not None,
+            "availability": availability,
+            "durable_allow": durable is not None and durable.mode == "always",
+        }
+
+    tools = [row(tool) for tool in service.tools]
+    return {
+        "id": service.id,
+        "name": service.name,
+        "revision": revision,
+        "enabled": service.enabled,
+        "policy": row(None),
+        "tools": tools,
+        "exceptions": sum(bool(tool["direct"]) for tool in tools),
+    }
+
+
+async def _update_tool_policy(
+    session: AsyncSession,
+    scope: McpApprovalScope,
+    mode: chat_policies.PolicyChange,
+    *,
+    turn_id: int | None = None,
+) -> None:
+    chat = await repo.get_chat_session(session, scope.session_id)
+    if chat is None:
+        raise HTTPException(404, "Chat session not found")
+    if mode in ("always", "session") and not chat.tools_enabled:
+        raise HTTPException(409, "Enable Data access before allowing tools")
+    if turn_id is not None and not await chat_policies.active(
+        session, scope.session_id, turn_id
+    ):
+        raise HTTPException(409, "This chat turn is no longer eligible")
+    if chat_mcp.current(scope) is None:
+        raise HTTPException(409, "The MCP registration changed or is disabled")
+    owner = chat_policies.binding(settings, enroll=True)
+    if owner is None:
+        raise HTTPException(409, "Open a local database before changing policies")
+    await chat_policies.change(session, owner=owner, scope=scope, mode=mode)
+
+
+@router.put("/sessions/{session_id}/tool-policies", status_code=204)
+async def update_tool_policy(
+    session_id: int, body: ToolPolicyInput, session: SessionDep
 ) -> Response:
-    if await repo.get_chat_session(session, session_id) is None:
-        raise HTTPException(status_code=404, detail="chat session not found")
-    _approvals().revoke_mcp_approval(session_id, service_id, tool)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    if body.tool is None and body.mode == "inherit":
+        raise HTTPException(422, "Only a tool can inherit from a service")
+    await (await session.connection()).exec_driver_sql("BEGIN IMMEDIATE")
+    await _update_tool_policy(
+        session,
+        McpApprovalScope(session_id, body.service_id, body.revision, body.tool),
+        body.mode,
+    )
+    await session.commit()
+    return Response(status_code=204)
 
 
 @router.post("/grants/{grant_id}/approved")
@@ -759,48 +920,109 @@ async def approve_grant(
     selection_ids: Annotated[list[str] | None, Body(embed=True)] = None,
     approve_for_chat: Annotated[bool, Body(embed=True)] = False,
     approve_tool_for_chat: Annotated[bool, Body(embed=True)] = False,
+    chat_session_id: Annotated[int | None, Body(embed=True)] = None,
+    chat_turn_id: Annotated[int | None, Body(embed=True)] = None,
 ) -> dict[str, str]:
     """Approve a pending write grant; the suspended write tool then executes."""
-    proposal = _approvals().get_proposal(grant_id)
-    turn = (
-        await session.get(ChatTurn, proposal.turn_id)
-        if proposal and proposal.turn_id
-        else None
-    )
-    if (
-        (approve_for_chat or approve_tool_for_chat)
-        and proposal
-        and turn
-        and turn.status == ChatTurnStatus.ACTIVE
-    ):
-        scope = proposal.mcp_scope
-        chat_session = await repo.get_chat_session(session, turn.session_id)
-        if (
-            scope is None
-            or selection_ids is not None
-            or (approve_for_chat and approve_tool_for_chat)
-            or (approve_tool_for_chat and scope.tool is None)
-            or scope.session_id != turn.session_id
-            or chat_session is None
-            or not chat_session.tools_enabled
-        ):
-            raise HTTPException(
-                422, "This grant does not support approval for the chat."
-            )
-    if (
-        turn is None
-        or turn.status != ChatTurnStatus.ACTIVE
-        or not _approvals().resolve(
+    broker = _approvals()
+    async with broker.decision_lock:
+        return await _approve_pending(
+            broker,
             grant_id,
-            "approved",
+            session,
             selection_ids=selection_ids,
             approve_for_chat=approve_for_chat,
             approve_tool_for_chat=approve_tool_for_chat,
+            chat_session_id=chat_session_id,
+            chat_turn_id=chat_turn_id,
         )
-    ):
-        raise HTTPException(
-            status_code=404, detail="grant not found or already resolved"
+
+
+async def _approve_pending(
+    broker: PendingApprovalBroker,
+    grant_id: str,
+    session: AsyncSession,
+    *,
+    selection_ids: list[str] | None,
+    approve_for_chat: bool,
+    approve_tool_for_chat: bool,
+    chat_session_id: int | None,
+    chat_turn_id: int | None,
+) -> dict[str, str]:
+    proposal = broker.get_proposal(grant_id)
+    if proposal is None or proposal.turn_id is None or not broker.pending(grant_id):
+        if (
+            selection_ids
+            and chat_session_id is not None
+            and chat_turn_id is not None
+            and len(selection_ids) == 1
+            and re.fullmatch(r"[a-f0-9]{32}", grant_id)
+            and re.fullmatch(r"[a-f0-9]{32}", selection_ids[0])
+            and not (approve_for_chat or approve_tool_for_chat)
+        ):
+            upload = await captured_attachment(
+                session, f"{grant_id}.{selection_ids[0]}", session_id=chat_session_id
+            )
+            message = (
+                await session.get(ChatMessage, upload.message_id)
+                if upload and upload.message_id
+                else None
+            )
+            if (
+                message is not None
+                and message.turn_id == chat_turn_id
+                and await repo.get_chat_session(session, chat_session_id)
+            ):
+                return {"status": "ok"}
+        raise HTTPException(404, "Grant not found or already resolved")
+    scope = proposal.mcp_scope
+    if proposal.kind == "attachment":
+        if (
+            selection_ids is None
+            or len(selection_ids) != 1
+            or approve_for_chat
+            or approve_tool_for_chat
+        ):
+            raise HTTPException(422, "Select exactly one captured file to attach")
+        if (
+            scope is None
+            or chat_session_id != scope.session_id
+            or chat_turn_id != proposal.turn_id
+        ):
+            raise HTTPException(
+                404, "This file is not offered in the specified chat turn"
+            )
+    if approve_for_chat or approve_tool_for_chat:
+        if (
+            scope is None
+            or selection_ids is not None
+            or (approve_tool_for_chat and (approve_for_chat or scope.tool is None))
+        ):
+            raise HTTPException(
+                422, "This grant does not support approval for the chat"
+            )
+        await (await session.connection()).exec_driver_sql("BEGIN IMMEDIATE")
+        if not broker.pending(grant_id):
+            raise HTTPException(404, "Grant not found or already resolved")
+        await _update_tool_policy(
+            session,
+            replace(scope, tool=None) if approve_for_chat else scope,
+            "session",
+            turn_id=proposal.turn_id,
         )
+        await session.commit()
+    elif scope is not None:
+        if (
+            not await chat_policies.active(session, scope.session_id, proposal.turn_id)
+            or chat_mcp.current(scope) is None
+        ):
+            raise HTTPException(409, "This MCP call is no longer eligible")
+    else:
+        turn = await session.get(ChatTurn, proposal.turn_id)
+        if turn is None or turn.status != ChatTurnStatus.ACTIVE:
+            raise HTTPException(404, "Grant not found or already resolved")
+    if not broker.resolve(grant_id, "approved", selection_ids=selection_ids):
+        raise HTTPException(404, "Grant not found or already resolved")
     return {"status": "ok"}
 
 
@@ -811,18 +1033,20 @@ async def approve_grant(
 @read_safe
 async def deny_grant(grant_id: str, session: SessionDep) -> dict[str, str]:
     """Deny a pending write grant; the write tool reports "not approved"."""
-    proposal = _approvals().get_proposal(grant_id)
-    turn = (
-        await session.get(ChatTurn, proposal.turn_id)
-        if proposal and proposal.turn_id
-        else None
-    )
-    if (
-        turn is None
-        or turn.status != ChatTurnStatus.ACTIVE
-        or not _approvals().resolve(grant_id, "denied")
-    ):
-        raise HTTPException(
-            status_code=404, detail="grant not found or already resolved"
+    broker = _approvals()
+    async with broker.decision_lock:
+        proposal = broker.get_proposal(grant_id)
+        turn = (
+            await session.get(ChatTurn, proposal.turn_id)
+            if proposal and proposal.turn_id
+            else None
         )
-    return {"status": "ok"}
+        if (
+            turn is None
+            or turn.status != ChatTurnStatus.ACTIVE
+            or not broker.resolve(grant_id, "denied")
+        ):
+            raise HTTPException(
+                status_code=404, detail="grant not found or already resolved"
+            )
+        return {"status": "ok"}

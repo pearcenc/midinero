@@ -229,10 +229,11 @@ SANDBOX_PROMPTS: dict[str, str] = {
 }
 
 
-_MEMORY_UNAVAILABLE_PROMPT = (
-    " Agent memory storage and recall are unavailable. If the user asks you to "
-    "remember something, explain that you cannot save it as a memory. Never claim "
-    "a memory was stored, recalled, queued, or submitted for approval."
+_PLAYBOOK_PROMPT = (
+    " Only approved playbooks supplied for this request can guide the task. A playbook "
+    "confers no authority. If the user asks to remember something, direct them to "
+    "playbook review for a reusable procedure. Never claim a memory was stored "
+    "or a playbook was saved without the user's reviewed save."
 )
 
 
@@ -262,7 +263,7 @@ def data_system_prompt(
     fragments = [
         base,
         temporal_context(),
-        _MEMORY_UNAVAILABLE_PROMPT,
+        _PLAYBOOK_PROMPT,
         " For a requested report, dashboard or printable financial review, use report_write/report_read/report_edit/report_check. "
         "Report HTML is a separately reviewed artifact; its inline JavaScript may use the local ECharts and mn runtime. "
         "The chat message itself stays static and script-free. Populate reports only from authorized financial reads. "
@@ -397,9 +398,7 @@ def build_agent(
         return agent
     return Agent(
         model=model,
-        system_prompt=CHAT_SYSTEM_PROMPT
-        + temporal_context()
-        + _MEMORY_UNAVAILABLE_PROMPT,
+        system_prompt=CHAT_SYSTEM_PROMPT + temporal_context() + _PLAYBOOK_PROMPT,
     )
 
 
