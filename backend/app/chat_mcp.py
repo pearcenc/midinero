@@ -17,7 +17,7 @@ import httpx
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import PaginatedRequestParams, TextContent, Tool
+from mcp.types import PaginatedRequestParams, ResourceLink, TextContent, Tool
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -31,7 +31,7 @@ from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
 from pydantic_core import SchemaValidator, core_schema
 
-from app import chat_capture, chat_policies
+from app import chat_mcp_attachments, chat_policies
 from app.chat_grant import (
     ApprovalProposal,
     ChatTurnAborted,
@@ -58,17 +58,12 @@ class ServiceInput(BaseModel):
     transport: Literal["streamable_http", "sse"] = "streamable_http"
     tools: list[ToolName] = Field(default_factory=list, max_length=40)
     enabled: bool = False
-    capture_downloads: bool = False
+    attach_resources: bool = False
 
     @model_validator(mode="after")
-    def validate_capture(self) -> Self:
-        if self.capture_downloads and (
-            self.transport != "streamable_http"
-            or chat_capture.CAPTURE_TOOL not in self.tools
-        ):
-            raise ValueError(
-                "Playwright downloads require Streamable HTTP and the selected capture tool"
-            )
+    def validate_resource_transport(self) -> Self:
+        if self.attach_resources and self.transport != "streamable_http":
+            raise ValueError("Reviewed file attachments require Streamable HTTP")
         return self
 
     @field_validator("url")
@@ -107,7 +102,16 @@ class Service(ServiceInput):
     revision: str = ""
 
     def approval_revision(self) -> str:
-        return sha256(self.model_dump_json().encode()).hexdigest()
+        payload = self.model_dump()
+        if not self.attach_resources:
+            # Preserve ordinary registrations' existing tool approvals.
+            payload = {
+                ("capture_downloads" if key == "attach_resources" else key): value
+                for key, value in payload.items()
+            }
+        return sha256(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+        ).hexdigest()
 
 
 SERVICES: TypeAdapter[list[Service]] = TypeAdapter(
@@ -116,6 +120,17 @@ SERVICES: TypeAdapter[list[Service]] = TypeAdapter(
 
 
 def parse_services(value: object) -> list[dict[str, Any]]:
+    if isinstance(value, list):
+        # Legacy protected services need a new handoff-capable endpoint before reuse.
+        migrated = []
+        for registration in value:
+            if isinstance(registration, dict) and "capture_downloads" in registration:
+                registration = dict(registration)
+                if registration.pop("capture_downloads"):
+                    registration["enabled"] = False
+                    registration["attach_resources"] = True
+            migrated.append(registration)
+        value = migrated
     services = SERVICES.validate_python(value)
     if len({service.id for service in services}) != len(services):
         raise ValueError("MCP service IDs must be unique")
@@ -157,8 +172,8 @@ async def connect(service: ServiceInput) -> AsyncIterator[ClientSession]:
                 httpx.AsyncClient(
                     timeout=httpx.Timeout(10, read=300),
                     trust_env=False,
-                    transport=chat_capture.BoundedTransport(trust_env=False)
-                    if service.capture_downloads
+                    transport=chat_mcp_attachments.BoundedTransport(trust_env=False)
+                    if service.attach_resources
                     else None,
                 )
             )
@@ -198,14 +213,13 @@ def model_tool_name(service_id: str, remote_name: str) -> str:
 
 
 class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
-    """One MCP session per chat turn, retaining the server's browser state."""
+    """One MCP session per chat turn for each registered service."""
 
     def __init__(self, service: Service) -> None:
         self.service = service
         self._stack = AsyncExitStack()
         self._session: ClientSession | None = None
         self._tools: dict[str, Tool] = {}
-        self._capture: chat_capture.DownloadCapture | None = None
 
     @property
     def id(self) -> str:
@@ -236,7 +250,6 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
     async def __aexit__(self, *exc: Any) -> None:
         self._session = None
         self._tools.clear()
-        self._capture = None
         await self._stack.__aexit__(*exc)
 
     async def get_tools(
@@ -407,8 +420,6 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                 eligible, _ = await dispatch_policy()
                 if not eligible:
                     return await blocked()
-            if remote_name == chat_capture.CAPTURE_TOOL:
-                self._capture = None
             audit_selection = {
                 **(policy or {}),
                 "mcp_registration": scope.registration_reference(),
@@ -437,6 +448,13 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                 await finish(approved=True, error=error)
                 raise ChatTurnAborted(error_code, error) from exc
 
+            links = (
+                [part for part in result.content if isinstance(part, ResourceLink)]
+                if self.service.attach_resources and not result.isError
+                else []
+            )
+            if links:
+                audit_selection["mcp_files_offered"] = True
             await runtime.audit.record_decision(
                 call_id,
                 human_decision=audit_decision,
@@ -447,13 +465,37 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
             if result.isError:
                 error = "The MCP server reported an error. Check the result before retrying."
                 await finish(approved=True, error=error)
-                if self.service.capture_downloads:
-                    raise ChatTurnAborted(
-                        "browser_step_failed",
-                        "The browser step failed. Check the current tab and controls before retrying.",
-                    )
+                if self.service.attach_resources:
+                    raise ChatTurnAborted("external_mcp_step_failed", error)
                 return error
             await finish(approved=True)
+            if self.service.attach_resources:
+                metadata = (result.meta or {}).get(chat_mcp_attachments.HANDOFF_META)
+                if (
+                    isinstance(metadata, dict)
+                    and metadata.get("requiresUserAction") is True
+                ):
+                    raise ChatTurnAborted(
+                        "external_mcp_user_action_required",
+                        "Complete the required step in the connected service, then start a new turn.",
+                    )
+                if links and runtime.turn_id is not None:
+                    offer = chat_mcp_attachments.AttachmentOffer(
+                        asyncio.get_running_loop().time()
+                        + chat_mcp_attachments.REVIEW_SECONDS,
+                        scope,
+                        runtime.turn_id,
+                        call_id,
+                    )
+                    return await offer.review(runtime, self.service, session, links)
+                payload = (
+                    metadata.get("modelText") if isinstance(metadata, dict) else None
+                )
+                return "Untrusted MCP result:\n" + (
+                    payload[:16000]
+                    if isinstance(payload, str) and payload
+                    else "No text result."
+                )
             payload = (
                 json.dumps(result.structuredContent, ensure_ascii=False)
                 if result.structuredContent is not None
@@ -463,29 +505,4 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                     if isinstance(part, TextContent)
                 )
             )
-            if not self.service.capture_downloads:
-                return "Untrusted MCP result:\n" + (
-                    payload[:16000] or "No text result."
-                )
-            if remote_name == chat_capture.CAPTURE_TOOL:
-                tab = tool_args.get("tabIndex")
-                if runtime.turn_id is not None and type(tab) is int and tab >= 0:
-                    self._capture = chat_capture.DownloadCapture(
-                        asyncio.get_running_loop().time()
-                        + chat_capture.CAPTURE_SECONDS,
-                        scope,
-                        runtime.turn_id,
-                        tab,
-                        set(),
-                    )
-                    return "Capture started for the selected tab. Use the export control, then wait for the separate attachment review."
-                return "Start capture with a valid tab index."
-            observation = chat_capture.browser_observation(payload[:64000])
-            if self._capture is not None and remote_name in {
-                "browser_click",
-                "browser_wait_for",
-            }:
-                attachment = await self._capture.offer(runtime, self.service, session)
-                if attachment is not None:
-                    return attachment
-            return "Browser controls from the current page:\n" + observation
+            return "Untrusted MCP result:\n" + (payload[:16000] or "No text result.")

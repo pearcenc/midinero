@@ -54,8 +54,8 @@ backend/                    uv-managed FastAPI service (Python 3.14)
     playbook_recall.py      scope resolution before the model plans
     playbook_learning.py    reviewed proposals from safe tool outcomes
     chat_policies.py        durable external tool policy and change history
-    chat_capture.py         approved Playwright resource handoff
-    chat_attachment_store.py ordinary chat file storage shared with capture
+    chat_mcp_attachments.py reviewed MCP file handoff
+    chat_attachment_store.py ordinary chat file storage shared with MCP handoff
     grid_layouts.py         what a saved grid layout may hold (pure, #0437)
     columns.py              exact-decimal column types over app/money.py (#0302)
     autolabel.py            import single-label payee consensus (pure)

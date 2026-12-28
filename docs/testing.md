@@ -303,10 +303,12 @@ on ephemeral loopback ports. Each test migrates a fresh `workflows.test.db`
 and uses its own `*.test.json` settings. Pydantic AI calls a scripted local
 model through the normal chat agent build. The fixture driver posts messages,
 reads SSE and submits approvals through the app APIs. The gateway implements
-the verified Playwright capture contract with session-scoped
-`browser_capture_downloads`, `resources/list` and binary `resources/read`.
-It simulates sign-in and MFA without opening a real browser or using a live
-institution, credentials, a model provider, or manual interaction.
+the reviewed file handoff contract with tool-result resource links and
+session-scoped binary `resources/read`. A non-browser export exercises the
+same contract, including the registration opt-in and rejection of a URI
+mentioned only in text. The fixture simulates sign-in and MFA without opening
+a real browser or using a live institution, credentials, a model provider,
+or manual interaction.
 
 - **Statement handoff.** The cold fixture reaches one MCP review and asks
   for a procedure after two model requests. The warmed fixture recalls the

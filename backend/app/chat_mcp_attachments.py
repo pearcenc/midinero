@@ -1,4 +1,4 @@
-"""Reviewed Playwright download handoff on the initiating MCP session (#0482)."""
+"""Reviewed file handoff on the initiating MCP tool call and session."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import httpx
 from mcp import ClientSession
-from mcp.types import BlobResourceContents, JSONRPCMessage
+from mcp.types import BlobResourceContents, JSONRPCMessage, ResourceLink
 from pydantic import AnyUrl
 
 from app import chat_policies, sandbox
@@ -24,7 +24,6 @@ from app.chat_attachment_store import captured_attachment, store_attachment
 from app.chat_grant import (
     ApprovalDecision,
     ApprovalProposal,
-    ChatTurnAborted,
     McpApprovalScope,
 )
 from app.chat_uploads import clean_upload_name, format_size
@@ -33,83 +32,11 @@ from app.tool_runtime import ChatDataRuntime
 if TYPE_CHECKING:
     from app.chat_mcp import Service
 
-CAPTURE_TOOL = "browser_capture_downloads"
 FILE_LIMIT = 2 * 1024 * 1024
 WIRE_LIMIT = 4 * 1024 * 1024
-CAPTURE_SECONDS = 300
-_URI = re.compile(r"playwright-download://[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-_REF = re.compile(
-    r"^\s*-?\s*(button|link|combobox|textbox|option|tab)\b(.*?)\[ref=(e[0-9]{1,8})\]",
-    re.I,
-)
-_SAFE_LABEL_WORDS = frozenset(
-    [
-        "account",
-        "accounts",
-        "activity",
-        "all",
-        "apply",
-        "bank",
-        "banking",
-        "cancel",
-        "card",
-        "checking",
-        "choose",
-        "close",
-        "continue",
-        "credit",
-        "current",
-        "custom",
-        "date",
-        "dates",
-        "december",
-        "download",
-        "end",
-        "export",
-        "february",
-        "file",
-        "filter",
-        "format",
-        "from",
-        "history",
-        "january",
-        "july",
-        "june",
-        "last",
-        "march",
-        "may",
-        "month",
-        "monthly",
-        "november",
-        "october",
-        "ofx",
-        "previous",
-        "qfx",
-        "report",
-        "reports",
-        "savings",
-        "select",
-        "september",
-        "start",
-        "statement",
-        "statements",
-        "submit",
-        "tab",
-        "to",
-        "transaction",
-        "transactions",
-        "year",
-        "csv",
-        "pdf",
-        "april",
-        "august",
-    ]
-)
-_AUTH = re.compile(
-    r"\b(mfa|2fa|multi.factor authentication|verification code|one.time (?:code|password)|"
-    r"enter (?:your )?password|sign.in required|login required)\b|\bpassword[^\n]*\[ref=e\d+\]",
-    re.I,
-)
+REVIEW_SECONDS = 300
+HANDOFF_META = "midinero.app/handoff"
+ATTACH_TOOL = "attach_mcp_resource"
 
 
 class _BoundedStream(httpx.AsyncByteStream):
@@ -129,7 +56,7 @@ class _BoundedStream(httpx.AsyncByteStream):
 
 
 class BoundedTransport(httpx.AsyncHTTPTransport):
-    """Cap the verified gateway's JSON replies before the SDK parses them."""
+    """Cap the service's JSON replies before the SDK parses them."""
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         request.headers["accept-encoding"] = "identity"
@@ -166,7 +93,7 @@ class BoundedTransport(httpx.AsyncHTTPTransport):
                 "id": request_id,
                 "error": {
                     "code": -32002,
-                    "message": "The gateway did not return a valid bounded reply",
+                    "message": "The MCP service did not return a valid bounded reply",
                 },
             },
         )
@@ -183,98 +110,59 @@ class BoundedTransport(httpx.AsyncHTTPTransport):
             .startswith("application/json")
             or (length.isdigit() and (len(length) > 8 or int(length) > WIRE_LIMIT))
         ):
-            raise httpx.ReadError("Unexpected gateway response")
+            raise httpx.ReadError("Unexpected MCP response")
         content = bytearray()
         async for chunk in response.aiter_raw():
             if len(content) + len(chunk) > WIRE_LIMIT:
-                raise httpx.ReadError("Gateway response exceeded its byte limit")
+                raise httpx.ReadError("MCP response exceeded its byte limit")
             content.extend(chunk)
         raw = bytes(content)
         JSONRPCMessage.model_validate_json(raw)
         return raw
 
 
-def browser_observation(payload: str) -> str:
-    """Project affordances without relaying page text, values, URLs or filenames."""
-    if _AUTH.search(payload):
-        raise ChatTurnAborted(
-            "browser_sign_in_required",
-            "The browser needs sign-in or verification. Complete it in the dedicated browser, then start a new turn.",
-        )
-    controls = []
-    tabs = []
-    for line in payload.splitlines()[:400]:
-        if match := _REF.match(line):
-            role, label, ref = match.groups()
-            tokens = re.findall(r"[a-z]+", label.lower())
-            safe = " ".join(word for word in tokens if word in _SAFE_LABEL_WORDS)[:100]
-            controls.append(f"{role} {safe} [ref={ref}]")
-        if match := re.match(r"^\s*-\s*(\d{1,4}):\s*(\(current\))?", line):
-            tabs.append(f"Tab {match[1]}" + (" (current)" if match[2] else ""))
-    return (
-        "\n".join([*tabs[:24], *controls[:80]])
-        or "No supported browser controls were found. Check the browser before continuing."
-    )
-
-
 @dataclass(frozen=True)
 class Candidate:
     token: str
-    uri: str
+    uri: AnyUrl
     name: str
     size: int | None
     digest: str | None
 
 
-@dataclass
-class DownloadCapture:
-    """Own only the resources published for this successful capture operation."""
+def review_candidates(links: list[ResourceLink]) -> list[Candidate]:
+    if len(links) > 3 or len({str(link.uri) for link in links}) != len(links):
+        return []
+    candidates = []
+    for link in links:
+        digest = (link.meta or {}).get("sha256")
+        if (
+            len(str(link.uri)) > 2048
+            or len(link.name) > 160
+            or (link.size is not None and not 0 < link.size <= FILE_LIMIT)
+            or (
+                digest is not None
+                and (
+                    not isinstance(digest, str)
+                    or not re.fullmatch(r"[a-fA-F0-9]{64}", digest)
+                )
+            )
+        ):
+            return []
+        candidates.append(
+            Candidate(
+                uuid4().hex, link.uri, clean_upload_name(link.name), link.size, digest
+            )
+        )
+    return candidates
 
+
+@dataclass(frozen=True)
+class AttachmentOffer:
     expires_at: float
     scope: McpApprovalScope
     turn_id: int
-    tab_index: int
-    seen: set[str]
-
-    async def candidates(self, session: ClientSession) -> list[Candidate]:
-        loop = asyncio.get_running_loop()
-        deadline = min(self.expires_at, loop.time() + 2)
-        try:
-            async with asyncio.timeout_at(deadline):
-                while True:
-                    page = await session.list_resources()
-                    if page.nextCursor or len(page.resources) > 3:
-                        return []
-                    candidates = []
-                    for resource in page.resources:
-                        uri = str(resource.uri)
-                        if not _URI.fullmatch(uri) or uri in self.seen:
-                            continue
-                        size = getattr(resource, "size", None)
-                        if size is not None and not 0 < size <= FILE_LIMIT:
-                            continue
-                        digest = getattr(resource, "sha256", None)
-                        if digest is not None and (
-                            not isinstance(digest, str)
-                            or not re.fullmatch(r"[a-fA-F0-9]{64}", digest)
-                        ):
-                            continue
-                        if len(resource.name) > 160:
-                            continue
-                        candidates.append(
-                            Candidate(
-                                uuid4().hex,
-                                uri,
-                                clean_upload_name(resource.name),
-                                size,
-                                digest,
-                            )
-                        )
-                    if candidates:
-                        return candidates
-                    await asyncio.sleep(0.15)
-        except Exception:  # noqa: BLE001 - a failed resource list offers no authority
-            return []
+    source_call_id: int
 
     async def eligible(self, runtime: ChatDataRuntime) -> bool:
         from app.chat_mcp import current
@@ -288,24 +176,24 @@ class DownloadCapture:
         return (
             active
             and service is not None
-            and service.capture_downloads
+            and service.attach_resources
             and asyncio.get_running_loop().time() < self.expires_at
         )
 
-    async def offer(
+    async def review(
         self,
         runtime: ChatDataRuntime,
         service: Service,
         session: ClientSession,
-    ) -> str | None:
+        links: list[ResourceLink],
+    ) -> str:
+        candidates = review_candidates(links)
+        if not candidates:
+            return "The MCP service did not offer valid file attachments."
         if not await self.eligible(runtime):
-            return None
-        candidates = await self.candidates(session)
-        if not candidates or not await self.eligible(runtime):
-            return None
-        self.seen.update(candidate.uri for candidate in candidates)
+            return "The file offer or chat access changed. Request a new file."
         grant = runtime.approvals.new_grant_id()
-        tool = "attach_mcp_resource"
+        tool = ATTACH_TOOL
         options = frozenset(candidate.token for candidate in candidates)
         changes = {
             "columns": ["Source", "File", "Size", "Destination"],
@@ -322,7 +210,7 @@ class DownloadCapture:
             ],
             "selectionIds": [candidate.token for candidate in candidates],
         }
-        description = "Attach a captured file"
+        description = "Attach a file from this service"
         runtime.approvals.register(
             grant,
             ApprovalProposal(
@@ -370,7 +258,7 @@ class DownloadCapture:
                     error = "The file was not attached."
                 elif not await self.eligible(runtime):
                     outcome = "blocked"
-                    error = "The capture or chat access changed. Start a fresh capture."
+                    error = "The file offer or chat access changed. Request a new file."
                 else:
                     outcome = "approved"
                     selected = next(
@@ -392,10 +280,12 @@ class DownloadCapture:
                         )
         except TimeoutError:
             outcome = "timeout"
-            error = "The capture expired. Start a fresh capture to attach a file."
+            error = "The file offer expired. Request a new file to attach."
         except ValueError, OSError, RuntimeError:
             outcome = "failed"
-            error = "The captured file could not be validated or transferred. Start a fresh capture."
+            error = (
+                "The file could not be validated or transferred. Request a new file."
+            )
         finally:
             runtime.approvals.discard(grant)
 
@@ -404,7 +294,8 @@ class DownloadCapture:
             human_decision=outcome,
             executed=error is None,
             approval_selection={
-                "mcp_registration": self.scope.registration_reference()
+                "mcp_registration": self.scope.registration_reference(),
+                "mcp_source_call_id": self.source_call_id,
             },
             terminal_status="succeeded"
             if error is None
@@ -425,7 +316,7 @@ class DownloadCapture:
         )
         return (
             error
-            or "The user approved a captured file and it was attached. Any statement import requires its own review."
+            or "The user approved a file and it was attached. Any statement import requires its own review."
         )
 
     async def transfer(
@@ -436,23 +327,23 @@ class DownloadCapture:
         grant_id: str,
     ) -> tuple[int, str, str | None]:
         try:
-            response = await session.read_resource(AnyUrl(candidate.uri))
+            response = await session.read_resource(candidate.uri)
         except Exception as exc:  # noqa: BLE001 - do not leak MCP errors or identifiers
-            raise ValueError("Unreadable capture") from exc
+            raise ValueError("Unreadable resource") from exc
         limit = min(FILE_LIMIT, runtime.settings.chat_upload_max_bytes)
         if len(response.contents) != 1:
-            raise ValueError("Expected one captured file")
+            raise ValueError("Expected one file")
         payload = response.contents[0]
         if (
             not isinstance(payload, BlobResourceContents)
-            or str(payload.uri) != candidate.uri
+            or payload.uri != candidate.uri
             or len(payload.blob) > 4 * ((limit + 2) // 3)
         ):
-            raise ValueError("Invalid captured file")
+            raise ValueError("Invalid file")
         try:
             data = base64.b64decode(payload.blob, validate=True)
         except (ValueError, binascii.Error) as exc:
-            raise ValueError("Invalid captured file encoding") from exc
+            raise ValueError("Invalid file encoding") from exc
         if (
             not 0 < len(data) <= limit
             or (candidate.size is not None and len(data) != candidate.size)
@@ -461,7 +352,7 @@ class DownloadCapture:
                 and sha256(data).hexdigest() != candidate.digest.lower()
             )
         ):
-            raise ValueError("Captured file metadata mismatch")
+            raise ValueError("File metadata mismatch")
         receipt = f"{grant_id}.{candidate.token}"
         async with runtime.session_factory() as db:
             await (await db.connection()).exec_driver_sql("BEGIN IMMEDIATE")
@@ -471,7 +362,7 @@ class DownloadCapture:
             if upload is None:
                 chat = await repo.get_chat_session(db, self.scope.session_id)
                 if chat is None or not await self.eligible(runtime):
-                    raise ValueError("Capture access changed")
+                    raise ValueError("Attachment access changed")
                 host = sandbox.local_sandbox(runtime.settings, chat.uid)
                 if host is None:
                     raise ValueError("Uploads need a local workspace")

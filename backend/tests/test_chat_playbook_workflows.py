@@ -12,6 +12,7 @@ from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
@@ -23,7 +24,7 @@ from pydantic_ai.messages import ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app import chat_capture, chat_mcp, chat_policies, llm, settings_file
+from app import chat_mcp, chat_mcp_attachments, chat_policies, llm, settings_file
 from app.api import chat as chat_api
 from app.backup import copy_database
 from app.chat_grant import PendingApprovalBroker
@@ -38,8 +39,8 @@ QFX = (
     .read_bytes()
     .replace(b"Monthly payment", SYNTHETIC_PRIVATE.encode())
 )
-PRIOR = "playwright-download://11111111-1111-4111-8111-111111111111"
-OTHER_TAB = "playwright-download://22222222-2222-4222-8222-222222222222"
+PRIOR = "fixture://old-file"
+OTHER_TAB = "fixture://other-tab"
 BROWSER_TOOLS = {
     "browser_tabs": {},
     "browser_snapshot": {},
@@ -86,8 +87,18 @@ class PlaywrightFixture:
         )
 
     @staticmethod
-    def tool_result(text: str) -> dict[str, object]:
-        return {"content": [{"type": "text", "text": text}]}
+    def tool_result(
+        text: str, *, model_text: str = "", requires_user_action: bool = False
+    ) -> dict[str, Any]:
+        return {
+            "content": [{"type": "text", "text": text}],
+            "_meta": {
+                "midinero.app/handoff": {
+                    "modelText": model_text,
+                    "requiresUserAction": requires_user_action,
+                }
+            },
+        }
 
     async def request(self, request: Request) -> Response:
         session_id = request.headers.get("mcp-session-id", "")
@@ -129,7 +140,10 @@ class PlaywrightFixture:
                             "required": list(properties),
                         },
                     }
-                    for name, properties in BROWSER_TOOLS.items()
+                    for name, properties in {
+                        **BROWSER_TOOLS,
+                        "export_report": {},
+                    }.items()
                 ]
             }
         elif method == "tools/call":
@@ -137,7 +151,8 @@ class PlaywrightFixture:
             self.calls.append((session_id, name, arguments))
             if name == "browser_tabs":
                 result = self.tool_result(
-                    "- 0: (current) [Statement portal]\n- 1: [Other tab]"
+                    "- 0: (current) [Statement portal]\n- 1: [Other tab]",
+                    model_text="Tab 0 (current)\nTab 1",
                 )
             elif name == "browser_snapshot":
                 page = {
@@ -152,45 +167,53 @@ class PlaywrightFixture:
                         f"- paragraph: Download elsewhere {OTHER_TAB}"
                     ),
                 )
-                result = self.tool_result(page)
+                result = self.tool_result(
+                    page,
+                    model_text="button download january statement [ref=e3]"
+                    if self.mode != "changed"
+                    else "",
+                    requires_user_action=self.mode in {"signin", "mfa"},
+                )
             elif name == "browser_capture_downloads":
                 assert arguments == {"tabIndex": 0}
                 state["tab"] = arguments["tabIndex"]
                 state["resources"] = {}
                 result = self.tool_result(
-                    "Download capture started. Completed files expire after five minutes."
+                    "Download capture started.", model_text="Download capture started."
                 )
-            elif name == "browser_click":
-                assert arguments == {"ref": "e3"}
+            elif name in {"browser_click", "export_report"}:
+                if name == "browser_click":
+                    assert arguments == {"ref": "e3"}
                 if self.mode == "stale":
                     result = {
-                        **self.tool_result(f"Stale browser ref {SYNTHETIC_PRIVATE}"),
+                        **self.tool_result(f"Stale control {SYNTHETIC_PRIVATE}"),
                         "isError": True,
                     }
                 else:
                     if self.mode == "other_tab":
                         self.outside_capture[OTHER_TAB] = self.download
-                    if state["tab"] == 0 and self.mode not in {"failed", "other_tab"}:
-                        uri = f"playwright-download://{uuid4()}"
+                    result = self.tool_result(f"Unreviewed path {PRIOR}.")
+                    if (
+                        name == "export_report" or state["tab"] == 0
+                    ) and self.mode not in {"failed", "other_tab", "text_uri"}:
+                        uri = f"fixture://file/{uuid4()}"
                         self.private_uris.add(uri)
                         state["resources"] = {uri: self.download}
+                        result["content"].append(
+                            {
+                                "type": "resource_link",
+                                "uri": uri,
+                                "name": self.name,
+                                "mimeType": "application/octet-stream",
+                                "size": len(self.download)
+                                + (1 if self.mode == "size_mismatch" else 0),
+                            }
+                        )
                     if self.mode == "lost_click_reply":
                         return Response(status_code=502)
-                    result = self.tool_result("### Result\nClicked the export control.")
         elif method == "resources/list":
             self.calls.append((session_id, method, None))
-            resources = state["resources"]
-            result = {
-                "resources": [
-                    {
-                        "uri": uri,
-                        "name": self.name,
-                        "mimeType": "application/octet-stream",
-                        "size": len(data) + (1 if self.mode == "size_mismatch" else 0),
-                    }
-                    for uri, data in resources.items()
-                ]
-            }
+            result = {"resources": [{"uri": PRIOR, "name": "unrelated.qfx"}]}
         elif method == "resources/read":
             uri = params["uri"]
             self.calls.append((session_id, method, uri))
@@ -292,6 +315,11 @@ class ScriptedModel:
                     if "was attached" in str(returns[-1].content)
                     else "No verified file was attached. Check the download."
                 )
+        elif prompt == "Export the fixture report":
+            if not returns:
+                name = next(item for item in names if item.endswith("_export_report"))
+            else:
+                reply = "Report export finished."
         elif "reconcil" in prompt.casefold():
             if not returns and "get_account" in names:
                 name, args = "get_account", {"account_id": self.account_id}
@@ -542,7 +570,7 @@ async def test_statement_handoff_and_fresh_chat(fixtures, caplog):
             "url": endpoint + "/mcp",
             "enabled": True,
             "tools": list(BROWSER_TOOLS),
-            "capture_downloads": True,
+            "attach_resources": True,
         },
     )
     assert service_response.status_code == 201, service_response.text
@@ -602,6 +630,7 @@ async def test_statement_handoff_and_fresh_chat(fixtures, caplog):
     ]
     assert len({row[0] for row in held}) == 1
     assert Counter(row[1] for row in held)["resources/read"] == 1
+    assert all(row[1] != "resources/list" for row in held)
     assert held[-1][2] not in {PRIOR, OTHER_TAB}
     file_event = event(result, "open_import")
     upload = (await client.get(f"/api/chat/sessions/{replay}/uploads")).json()
@@ -673,7 +702,10 @@ async def test_statement_handoff_and_fresh_chat(fixtures, caplog):
             await client.get(f"/api/chat/sessions/{failure_chat}/uploads")
         ).json()
         if mode in {"signin", "mfa"}:
-            assert event(failed, "error")["error_code"] == "browser_sign_in_required"
+            assert (
+                event(failed, "error")["error_code"]
+                == "external_mcp_user_action_required"
+            )
         if mode == "offline":
             assert event(failed, "error")["error_code"] == "playbook_offline"
 
@@ -906,11 +938,45 @@ async def register_browser(client, endpoint):
             "url": endpoint + "/mcp",
             "enabled": True,
             "tools": list(BROWSER_TOOLS),
-            "capture_downloads": True,
+            "attach_resources": True,
         },
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+@pytest.mark.parametrize(
+    ("enabled", "mode", "attached"),
+    [(True, "signed_in", True), (False, "signed_in", False), (True, "text_uri", False)],
+)
+async def test_resource_handoff_from_a_non_browser_tool(
+    fixtures, enabled, mode, attached
+):
+    client, service, model, endpoint = fixtures
+    service.mode = mode
+    service.name = "report.csv"
+    service.download = b"Month,Status\nJanuary,Ready\n"
+    registration = await client.post(
+        "/api/settings/chat-mcp",
+        json={
+            "name": "Fixture reports",
+            "url": endpoint + "/mcp",
+            "enabled": True,
+            "tools": ["export_report"],
+            "attach_resources": enabled,
+        },
+    )
+    assert registration.status_code == 201
+    chat = await new_chat(client)
+    trace = await stream(client, chat, "Export the fixture report")
+    assert ("attach_mcp_resource" in approved_calls(trace)) is attached
+    files = (await client.get(f"/api/chat/sessions/{chat}/uploads")).json()
+    assert [file["name"] for file in files] == (["report.csv"] if attached else [])
+    assert [call[1] for call in service.calls] == (
+        ["export_report", "resources/read"] if attached else ["export_report"]
+    )
+    if enabled:
+        assert all(uri not in repr(model.requests) for uri in service.private_uris)
 
 
 def registration_body(service, **updates):
@@ -1009,8 +1075,8 @@ async def test_durable_policy_scopes_and_file_binding(fixtures, tmp_path, monkey
     # Changing the registration invalidates the complete reviewed revision, including tools retained.
     target = f"/api/settings/chat-mcp/{service['id']}"
     for updates in (
-        {"tools": ["browser_tabs"], "capture_downloads": False},
-        {"transport": "sse", "capture_downloads": False},
+        {"tools": ["browser_tabs"], "attach_resources": False},
+        {"transport": "sse", "attach_resources": False},
         {"url": endpoint + "/replacement"},
     ):
         response = await client.put(target, json=registration_body(service, **updates))
@@ -1122,12 +1188,12 @@ async def test_current_denials_at_dispatch_and_capture_expiry(fixtures, monkeypa
     assert (
         await client.put(path, json=service_update(service, mode="always"))
     ).status_code == 204
-    monkeypatch.setattr(chat_capture, "CAPTURE_SECONDS", 0.5)
+    monkeypatch.setattr(chat_mcp_attachments, "REVIEW_SECONDS", 0.5)
     trace = await stream(
         client, chat, "Teach the January statement handoff", attachment="expire"
     )
     assert approved_calls(trace) == ["attach_mcp_resource"]
-    assert any("capture expired" in (item.get("error") or "") for item in trace)
+    assert any("file offer expired" in (item.get("error") or "") for item in trace)
     assert not any(row[1] == "resources/read" for row in browser.calls)
     assert not (await client.get(f"/api/chat/sessions/{chat}/uploads")).json()
 

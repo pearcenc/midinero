@@ -143,36 +143,42 @@ keeps a copied or restored file from inheriting authority. A lost tool reply
 ends the turn and tells the user to check the remote outcome before starting
 another turn.
 
-### Reviewed Playwright download handoff (#0482)
+### Reviewed MCP file attachments (#0482)
 
-Enable **Reviewed Playwright download handoff** on a compatible Streamable HTTP
-registration with `browser_capture_downloads` selected. The service owns the
-browser. A successful `browser_capture_downloads(tabIndex)` establishes a
-five-minute capture on the selected tab. After an export click or wait,
-midinero uses a bounded `resources/list` on that MCP session. The gateway
-publishes only completed downloads started on the captured tab during that
-window. The adapter accepts up to three opaque `playwright-download` resources.
-A path, generic resource URI, or link in browser text supplies no candidate.
+**Allow files from this service to be attached after approval** enables handoff
+for a trusted Streamable HTTP service that replies to requests with uncompressed
+JSON. The service returns up to three distinct MCP `resource_link` blocks in
+the successful tool result that produced the files. Each link names a completed
+file and contains an opaque URI the same MCP session can read. It may include
+the byte count as `size` and a hex SHA-256 digest in `_meta.sha256`. Services
+keep the offered file available on that session during the review. Midinero
+uses the links in the tool result as its candidate list.
 
-The card presents the originating service, cleaned filename, size if known and
-chat destination. **Attach and review** approves one candidate for the
-initiating chat and turn. The app checks the approval and capture again,
-fetches the resource with `resources/read` on the initiating session, and
-validates the 4 MiB gateway wire budget and the smaller of the 2 MiB capture
-limit and the upload limit. Advertised size and digest must agree with the
-decoded bytes when supplied. The local hash and content type are computed
-through the ordinary upload path. Retries of the same accepted grant and
-candidate return success for the original attachment. Decline, interruption,
-capture expiry or a stale registration leave an untransferred file behind.
+A service can include `_meta["midinero.app/handoff"].modelText` in the tool
+result for bounded, model-safe status or observations. It must exclude private
+data, credentials, filenames and resource handles from that text. Returning
+`requiresUserAction: true` in the same metadata pauses the turn for the user
+to act in the service. Midinero withholds the raw tool-result content and
+structured data on registrations with file handoff enabled. A browser service
+owns any capture, tab tracking and sanitization before producing its result.
 
-The app binds a successful transfer to the initiating user message. A
-recognized OFX/QFX attachment opens the existing Import preview in the active
-chat. The user still chooses whether to commit the reviewed financial change.
-Other files appear as ordinary attachments. The browser tool output is
-projected into bounded tab indices and supported control labels and references.
-Authentication and MFA markers pause the turn for the user to act in the
-dedicated browser. Page content, credentials, download bodies and MCP resource
-handles stay outside model results and durable chat activity.
+The approval card presents the originating service, cleaned filename, size if
+known and chat destination. **Attach and review** approves one candidate for
+the initiating chat and turn. The app checks the approval and registration,
+then sends the opaque URI to `resources/read` on the initiating MCP session.
+It accepts one binary resource with a matching URI, a 4 MiB wire reply budget
+and a decoded size at most the smaller of 2 MiB and the upload limit.
+Advertised size and digest must agree with the decoded bytes when supplied.
+Midinero computes the local hash and content type through the ordinary upload
+path. The file review lasts up to five minutes. Retrying the same approved
+selection resolves to the original attachment.
+
+A successful transfer binds the file to the initiating user message.
+Recognized OFX/QFX attachments open the existing Import preview. Transaction
+import requires its own confirmation. Other files appear as ordinary chat
+attachments. Previously configured Playwright handoff registrations are
+disabled on read and retain the reviewed-file setting. Before re-enabling
+one, use a service that implements this result contract.
 
 Other outbound MCP registrations can relay bounded text or structured results
 as untrusted model input. Register only services whose selected tools and
@@ -190,7 +196,7 @@ ChatPanel.vue ── /api/chat/*  ──►  app/api/chat.py         (SSE stream
 Native MCP client ── /mcp ────►  app/mcp_server.py       (container only)
 External MCP services ◄────────── app/chat_mcp.py         (outbound chat tools)
                                      app/chat_policies.py    (standing rules and audit)
-                                     app/chat_capture.py     (reviewed file transfer)
+                                     app/chat_mcp_attachments.py (reviewed file transfer)
                                      app/playbook_recall.py  (scoped procedure lookup)
                                      app/agent_tools.py      (data tools)
                                      app/tool_safety.py      (pure safety gate)
@@ -825,8 +831,8 @@ checks the exact text for private data, prior arguments, transient state and
 approval decisions. The automatic drafting path derives suggestions from
 successful tool identities and safe status metadata. It uses the MCP registration
 recorded by the source call. Missing evidence or a changed registration requires
-a fresh source run. Suggested export steps require both a successful capture and
-a reviewed attachment from that registration. The drafting path excludes raw
+a fresh source run. Suggested file handoff steps require a reviewed attachment
+linked to the tool call that offered it. The drafting path excludes raw
 tool results, page text, conversation text, attachment contents and model
 outputs.
 

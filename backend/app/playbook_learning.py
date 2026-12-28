@@ -10,9 +10,10 @@ from pydantic import ValidationError
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import chat_capture, chat_mcp, playbook_store
+from app import chat_mcp, playbook_store
 from app import repositories as repo
 from app.chat_grant import McpApprovalScope
+from app.chat_mcp_attachments import ATTACH_TOOL
 from app.models import (
     ChatMessage,
     ChatRole,
@@ -41,7 +42,7 @@ class SourceEvidence:
     status: str
     tools: tuple[str, ...] = ()
     references: tuple[ToolReference, ...] = ()
-    browser_handoff: bool = False
+    file_handoff: bool = False
 
     def summary(self) -> dict[str, object]:
         summary: dict[str, object] = {"ready": self.ready, "status": self.status}
@@ -73,6 +74,7 @@ async def evidence(db: AsyncSession, chat_id: int, turn_id: int) -> SourceEviden
         )
     calls = await db.execute(
         select(
+            ChatToolCall.id,
             ChatToolCall.tool_name,
             ChatToolCall.terminal_status,
             ChatToolCall.approval_selection,
@@ -83,9 +85,9 @@ async def evidence(db: AsyncSession, chat_id: int, turn_id: int) -> SourceEviden
     )
     tools: dict[str, None] = {}
     references: dict[tuple[str, str, str], ToolReference] = {}
-    captures: set[tuple[str, str, str]] = set()
-    attached: set[tuple[str, str, str]] = set()
-    for name, status, selection in calls:
+    offers: dict[int, ToolReference] = {}
+    attached: dict[int, ToolReference] = {}
+    for call_id, name, status, selection in calls:
         if status not in {"succeeded", "reused"}:
             return SourceEvidence(
                 False, "A required outcome was missing or a tool step failed."
@@ -95,12 +97,11 @@ async def evidence(db: AsyncSession, chat_id: int, turn_id: int) -> SourceEviden
         if name in _READ_STEPS:
             tools[name] = None
             continue
-        if not (name.startswith(chat_mcp.TOOL_PREFIX) or name == "attach_mcp_resource"):
+        if not (name.startswith(chat_mcp.TOOL_PREFIX) or name == ATTACH_TOOL):
             continue
+        selection = selection or {}
         try:
-            reference = ToolReference.model_validate(
-                (selection or {}).get("mcp_registration")
-            )
+            reference = ToolReference.model_validate(selection.get("mcp_registration"))
         except ValidationError:
             return SourceEvidence(
                 False,
@@ -108,22 +109,27 @@ async def evidence(db: AsyncSession, chat_id: int, turn_id: int) -> SourceEviden
             )
         key = (reference.service_id, reference.revision, reference.tool)
         tools[name] = None
-        if name == "attach_mcp_resource":
-            attached.add(key)
+        if name == ATTACH_TOOL:
+            source_call_id = selection.get("mcp_source_call_id")
+            if type(source_call_id) is not int:
+                return SourceEvidence(
+                    False, "The file attachment has no verified source call."
+                )
+            attached[source_call_id] = reference
         else:
             references[key] = reference
-            if reference.tool == chat_capture.CAPTURE_TOOL:
-                captures.add(key)
+            if selection.get("mcp_files_offered") is True:
+                offers[call_id] = reference
 
     if not tools:
         return SourceEvidence(
             False, "A required outcome was missing or a tool step failed."
         )
     recorded_references = tuple(references.values())
-    if captures - attached or attached - captures:
+    if offers != attached:
         return SourceEvidence(
             False,
-            "The browser handoff did not produce a reviewed attachment.",
+            "The file handoff did not produce a reviewed attachment.",
             references=recorded_references,
         )
     if any(
@@ -212,12 +218,11 @@ async def create_draft(
         base = 0
         refs: list[Reference] = [*verified.references[:8]]
         steps = [_READ_STEPS[name] for name in verified.tools if name in _READ_STEPS]
-        if verified.browser_handoff:
+        if verified.file_handoff:
             steps.extend(
                 [
-                    "Confirm the browser tab and requested period before choosing an export.",
-                    "Start download capture on the selected tab and use the export control.",
-                    "Review the captured file before attaching it. Review any import separately.",
+                    "Confirm the requested scope and use the configured service to produce the file.",
+                    "Review the offered file before attaching it. Review any import separately.",
                 ]
             )
         body = PlaybookContent(

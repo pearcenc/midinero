@@ -363,9 +363,9 @@ policy change and its `chat_tool_policy_events` row share one SQLite
 transaction. The table records structured rule IDs, modes and scopes.
 External call audits record the dispatched service ID, original tool name and
 registration revision in the approval metadata. Automatic call audits also
-include the policy applied at dispatch. A successful attachment audit records
-the capture registration, so playbook drafts can verify the handoff against its
-source call.
+include the policy applied at dispatch. A tool call audit records whether it
+offered files, and the attachment audit records the service registration and
+source tool call ID. Playbook drafts verify the attachment against that call.
 
 The private app-wide settings file holds the installation UUID. The
 enrollment binding combines that UUID with the canonical SQLite path and
