@@ -175,9 +175,10 @@ What it does own is the backend *process* — an automatic or stored localhost p
 `/health` before the window loads, and shutdown on every exit path, because a
 backend that outlives the shell holds the SQLite file and its WAL. Unix signals
 the child process group; Windows closes the backend's stdin and waits for
-uvicorn to finish its lifespan and SQLite checkpoint, with a timed kill if it
-does not exit. The shell starts the backend without a console, so every console
-program the backend starts (the Codex CLI, the decoder's Java) passes
+uvicorn to finish its lifespan and SQLite checkpoint. The backend allows up to
+five seconds to drain open requests, leaving time for cleanup before the shell's
+ten-second stop deadline. The shell starts the backend without a console, so
+every console program the backend starts (the Codex CLI, the decoder's Java) passes
 `app/console.py::NO_WINDOW`; without it Windows opens a visible console whose
 closing kills the program (#0410). The
 cross-platform checkout test runner is `node scripts/run-desktop-tests.mjs`;

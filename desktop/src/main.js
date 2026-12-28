@@ -590,7 +590,10 @@ function stopBackend(instance) {
     return Promise.resolve()
   }
   return new Promise((resolveStop) => {
-    const timer = setTimeout(() => killNow(child), STOP_GRACE_MS)
+    const timer = setTimeout(() => {
+      backendLog().write('Backend did not exit within the shutdown grace period.\n')
+      killNow(child)
+    }, STOP_GRACE_MS)
     child.once('exit', () => {
       clearTimeout(timer)
       resolveStop()

@@ -515,7 +515,10 @@ application's PATH. The harness disables Corepack's download prompt; the
 installed app itself uses only its bundled runtime. The Windows packaging job
 runs this lifecycle. Its test-identity installers use `lzma2/fast` to shorten
 compilation. The Windows copied-bundle check also issues a repeated quit request
-and checks that shutdown clears the disposable database's SQLite sidecars.
+and checks that shutdown clears the disposable database's SQLite sidecars. On
+failure, the runner reports the backend's shutdown log from its disposable
+workspace. The backend tests also exercise reaching lifespan shutdown with an
+HTTP response still open when the desktop pipe closes.
 
 Workflow help (#0349) tests cover the preference migration/default, ReadOnly
 operational access, independent and concurrent dismissals, invalid topics,

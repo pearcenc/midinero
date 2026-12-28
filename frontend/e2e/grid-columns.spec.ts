@@ -378,7 +378,7 @@ test('the chooser reorders by drag, discards on Escape and keeps one column (#04
   await createAccount(request, 'Chooser checking')
   await page.goto('/accounts')
   const defaults = ['name', 'kind', 'balance', 'opening', 'cycle', 'actions']
-  expect(await headerIds(page, '.aheader')).toEqual(defaults)
+  await expect.poll(() => headerIds(page, '.aheader')).toEqual(defaults)
 
   const dragRow = async (from: string, below: string) => {
     const grip = await box(page.getByTestId(`chooser-grip-${from}`))
