@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import chat_capture, chat_mcp, playbook_store
 from app import repositories as repo
+from app.chat_grant import McpApprovalScope
 from app.models import (
     ChatMessage,
     ChatRole,
@@ -19,18 +22,6 @@ from app.models import (
     PlaybookDraft,
 )
 from app.playbook_content import PlaybookContent, Reference, ToolReference
-
-READS = frozenset(
-    {
-        "get_account",
-        "list_accounts",
-        "list_labels",
-        "list_recurring",
-        "query_financial_data",
-        "read_budget",
-        "read_forecast",
-    }
-)
 
 # Fixed descriptions prevent raw data, secrets, tool arguments and prior answers from becoming memory.
 _READ_STEPS = {
@@ -44,18 +35,29 @@ _READ_STEPS = {
 }
 
 
-async def evidence(
-    db: AsyncSession,
-    chat_id: int,
-    turn_id: int,
-) -> tuple[dict[str, object], list[str]]:
+@dataclass(frozen=True)
+class SourceEvidence:
+    ready: bool
+    status: str
+    tools: tuple[str, ...] = ()
+    references: tuple[ToolReference, ...] = ()
+    browser_handoff: bool = False
+
+    def summary(self) -> dict[str, object]:
+        summary: dict[str, object] = {"ready": self.ready, "status": self.status}
+        if self.ready:
+            summary["checks"] = len(self.tools)
+        return summary
+
+
+async def evidence(db: AsyncSession, chat_id: int, turn_id: int) -> SourceEvidence:
     turn = await db.get(ChatTurn, turn_id)
     if (
         turn is None
         or turn.session_id != chat_id
         or turn.status != ChatTurnStatus.COMPLETED
     ):
-        return {"ready": False, "status": "The source turn did not complete."}, []
+        return SourceEvidence(False, "The source turn did not complete.")
     assistant = await db.scalar(
         select(ChatMessage).where(
             ChatMessage.turn_id == turn_id,
@@ -66,44 +68,83 @@ async def evidence(
     if assistant is None or any(
         item.get("type") == "provider_failure" for item in assistant.activity or []
     ):
-        return {
-            "ready": False,
-            "status": "The source task did not produce a complete result.",
-        }, []
+        return SourceEvidence(
+            False, "The source task did not produce a complete result."
+        )
     calls = await db.execute(
-        select(ChatToolCall.tool_name, ChatToolCall.terminal_status)
+        select(
+            ChatToolCall.tool_name,
+            ChatToolCall.terminal_status,
+            ChatToolCall.approval_selection,
+        )
         .where(ChatToolCall.turn_id == turn_id, ChatToolCall.session_id == chat_id)
         .order_by(ChatToolCall.id)
         .limit(100)
     )
-    rows = list(calls)
-    seen = list(dict.fromkeys(name for name, status in rows if status == "succeeded"))
-    relevant = [
-        name
-        for name in seen
-        if name in READS
-        or name == "attach_mcp_resource"
-        or name.startswith(chat_mcp.TOOL_PREFIX)
-    ]
-    failed = any(status not in {"succeeded", "reused"} for _, status in rows)
-    if not relevant or failed:
-        return {
-            "ready": False,
-            "status": "A required outcome was missing or a tool step failed.",
-        }, []
-    if (
-        any(name.endswith("_" + chat_capture.CAPTURE_TOOL) for name in seen)
-        and "attach_mcp_resource" not in seen
+    tools: dict[str, None] = {}
+    references: dict[tuple[str, str, str], ToolReference] = {}
+    captures: set[tuple[str, str, str]] = set()
+    attached: set[tuple[str, str, str]] = set()
+    for name, status, selection in calls:
+        if status not in {"succeeded", "reused"}:
+            return SourceEvidence(
+                False, "A required outcome was missing or a tool step failed."
+            )
+        if status != "succeeded":
+            continue
+        if name in _READ_STEPS:
+            tools[name] = None
+            continue
+        if not (name.startswith(chat_mcp.TOOL_PREFIX) or name == "attach_mcp_resource"):
+            continue
+        try:
+            reference = ToolReference.model_validate(
+                (selection or {}).get("mcp_registration")
+            )
+        except ValidationError:
+            return SourceEvidence(
+                False,
+                "The source MCP registration was not recorded. Run the task again before reviewing.",
+            )
+        key = (reference.service_id, reference.revision, reference.tool)
+        tools[name] = None
+        if name == "attach_mcp_resource":
+            attached.add(key)
+        else:
+            references[key] = reference
+            if reference.tool == chat_capture.CAPTURE_TOOL:
+                captures.add(key)
+
+    if not tools:
+        return SourceEvidence(
+            False, "A required outcome was missing or a tool step failed."
+        )
+    recorded_references = tuple(references.values())
+    if captures - attached or attached - captures:
+        return SourceEvidence(
+            False,
+            "The browser handoff did not produce a reviewed attachment.",
+            references=recorded_references,
+        )
+    if any(
+        chat_mcp.current(
+            McpApprovalScope(chat_id, ref.service_id, ref.revision, ref.tool)
+        )
+        is None
+        for ref in recorded_references
     ):
-        return {
-            "ready": False,
-            "status": "The browser handoff did not produce a reviewed attachment.",
-        }, []
-    return {
-        "ready": True,
-        "status": "Tool outcomes are ready for your verification.",
-        "checks": len(relevant),
-    }, relevant
+        return SourceEvidence(
+            False,
+            "A source MCP registration changed or is unavailable. Run the task on the current registration before reviewing.",
+            references=recorded_references,
+        )
+    return SourceEvidence(
+        True,
+        "Tool outcomes are ready for your verification.",
+        tuple(tools),
+        recorded_references,
+        bool(attached),
+    )
 
 
 async def create_draft(
@@ -135,7 +176,8 @@ async def create_draft(
         or (before_turn is not None and turn.id >= before_turn)
     ):
         return None
-    result, tools = await evidence(db, chat_id, turn.id)
+    verified = await evidence(db, chat_id, turn.id)
+    result = verified.summary()
     recalled = (
         next(
             (
@@ -168,20 +210,9 @@ async def create_draft(
             }
     else:
         base = 0
-        refs: list[Reference] = []
-        refs.extend(
-            ToolReference(
-                kind="mcp_tool",
-                service_id=service.id,
-                tool=remote,
-                revision=service.approval_revision(),
-            )
-            for service in chat_mcp.registrations()
-            for remote in service.tools
-            if service.enabled and chat_mcp.model_tool_name(service.id, remote) in tools
-        )
-        steps = [_READ_STEPS[name] for name in tools if name in _READ_STEPS]
-        if refs:
+        refs: list[Reference] = [*verified.references[:8]]
+        steps = [_READ_STEPS[name] for name in verified.tools if name in _READ_STEPS]
+        if verified.browser_handoff:
             steps.extend(
                 [
                     "Confirm the browser tab and requested period before choosing an export.",
@@ -200,7 +231,7 @@ async def create_draft(
             pause_conditions=[
                 "Pause if the account, period, current controls or result are uncertain."
             ],
-            references=refs[:8],
+            references=refs,
         )
     draft = PlaybookDraft(
         session_id=chat_id,
@@ -222,8 +253,7 @@ async def can_confirm(db: AsyncSession, chat_id: int, turn_id: int) -> bool:
     chat = await repo.get_chat_session(db, chat_id)
     if chat is None or not chat.tools_enabled:
         return False
-    result, _ = await evidence(db, chat_id, turn_id)
-    return result.get("ready") is True
+    return (await evidence(db, chat_id, turn_id)).ready
 
 
 def recalled_from_activity(message: ChatMessage) -> tuple[UUID, int] | None:

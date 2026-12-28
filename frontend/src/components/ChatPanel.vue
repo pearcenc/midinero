@@ -188,20 +188,6 @@ function onDrop(event: DragEvent): void {
   void attach(event.dataTransfer.files)
 }
 
-// Unsent attachments belong to the chat they were dropped into.
-watch(
-  () => store.activeSessionId,
-  () => {
-    attachments.value = []
-    showToolApprovals.value = false
-    showPlaybooks.value = false
-    store.playbookDraft = null
-    selectedPlaybook.value = undefined
-    draftTarget.value = undefined
-    playbookStatus.value = ''
-  },
-)
-
 const selectedChanges = ref<Record<string, string[]>>({})
 const viewingStream = computed(
   () => streaming.value && store.streamSessionId === store.activeSessionId,
@@ -236,12 +222,32 @@ const activeSession = computed(
 const showPlaybooks = ref(false)
 const playbooks = ref<Playbook[]>([])
 const drafts = ref<PlaybookDraft[]>([])
+const visibleDrafts = computed(() =>
+  drafts.value.filter((draft) => draft.session_id === store.activeSessionId),
+)
 const selectedPlaybook = ref<string>()
 const draftTarget = ref<string>()
 const playbookStatus = ref('')
 const playbookBusy = ref(false)
 const verifiedTurns = ref(new Set<number>())
 const playbookButton = ref<HTMLButtonElement>()
+let playbookRequest = 0
+
+watch(
+  () => store.activeSessionId,
+  () => {
+    attachments.value = []
+    showToolApprovals.value = false
+    showPlaybooks.value = false
+    store.playbookDraft = null
+    drafts.value = []
+    selectedPlaybook.value = undefined
+    draftTarget.value = undefined
+    playbookStatus.value = ''
+    playbookBusy.value = false
+    playbookRequest++
+  },
+)
 
 async function openPlaybooks(): Promise<void> {
   const id = store.activeSessionId
@@ -255,18 +261,20 @@ async function openPlaybooks(): Promise<void> {
   store.playbookDraft = null
   showPlaybooks.value = true
   playbookBusy.value = true
+  const request = ++playbookRequest
+  const active = () => request === playbookRequest && id === store.activeSessionId
   try {
     const [library, pending] = await Promise.all([
       listPlaybooks(),
       listPlaybookDrafts(id),
     ])
-    if (id !== store.activeSessionId) return
+    if (!active()) return
     playbooks.value = library.filter((entry) => !entry.archived)
     drafts.value = pending
   } catch (cause) {
-    if (id === store.activeSessionId) playbookStatus.value = String(cause)
+    if (active()) playbookStatus.value = String(cause)
   } finally {
-    playbookBusy.value = false
+    if (active()) playbookBusy.value = false
   }
 }
 
@@ -274,14 +282,20 @@ async function draftPlaybook(): Promise<void> {
   const id = store.activeSessionId
   if (id == null || streaming.value) return
   playbookBusy.value = true
+  const request = ++playbookRequest
+  const active = () => request === playbookRequest && id === store.activeSessionId
   try {
     const draft = await createPlaybookDraft(id, undefined, draftTarget.value)
-    if (id === store.activeSessionId) store.playbookDraft = draft
+    if (active()) openDraft(draft)
   } catch (cause) {
-    if (id === store.activeSessionId) playbookStatus.value = String(cause)
+    if (active()) playbookStatus.value = String(cause)
   } finally {
-    playbookBusy.value = false
+    if (active()) playbookBusy.value = false
   }
+}
+
+function openDraft(draft: PlaybookDraft): void {
+  if (draft.session_id === store.activeSessionId) store.playbookDraft = draft
 }
 
 async function verifyUse(turn: number): Promise<void> {
@@ -813,9 +827,9 @@ onMounted(() => {
           Draft from latest task
         </button>
       </p>
-      <ul v-if="drafts.length">
-        <li v-for="draft in drafts" :key="draft.id">
-          <button class="mn-btn" type="button" @click="store.playbookDraft = draft">
+      <ul v-if="visibleDrafts.length">
+        <li v-for="draft in visibleDrafts" :key="draft.id">
+          <button class="mn-btn" type="button" @click="openDraft(draft)">
             {{ draft.body.title }}
           </button>
         </li>

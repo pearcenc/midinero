@@ -817,7 +817,8 @@ async def tool_policies(session_id: int, session: SessionDep) -> dict[str, objec
         "builtins": [
             {
                 "name": name,
-                "review": name in PROTECTED_WRITE_TOOL_NAMES or name == "open_import",
+                "review": name in PROTECTED_WRITE_TOOL_NAMES,
+                "opens_import_preview": name == "open_import",
             }
             for name in sorted(builtin.tools)
         ],

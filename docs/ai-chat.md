@@ -111,6 +111,7 @@ observed catalog, so it opens even when a service is offline. A service with no
 current catalog observation shows availability as unchecked. The manager lists
 built-in tools in their own section. Built-in reads show **No approval required**
 and built-in financial mutations show **Prompt** for exact-change review.
+Opening the import preview needs no approval. Import commit has its own review.
 
 An exact tool rule overrides the service default. At either level, a rule for
 the current chat overrides a durable rule. With neither rule, the tool prompts.
@@ -130,14 +131,17 @@ manager. Editing a policy in the manager leaves the pending call awaiting its
 own decision. The dispatcher checks the current Admin turn, Data access,
 registration revision and selected tool before calling the connected service,
 including after a pending decision. A policy change takes effect at the next
-dispatch check. Automatic calls record the applied policy ID, tool or service
-source and scope. External call arguments are kept out of durable audit rows.
+dispatch check. External calls record the dispatched service ID, registration
+revision and original tool name. Automatic calls also record the applied policy
+ID, tool or service source and scope. External call arguments are kept out of
+durable audit rows.
 
 A service edit invalidates approval for the previous registration revision.
 Disabling Data access or archiving a chat clears its session rules and pending
 MCP reviews. The [database and installation binding](database.md#chat-tool-policies-and-captured-attachments)
 keeps a copied or restored file from inheriting authority. A lost tool reply
-leaves the remote effect unknown, and the agent must pause before retrying.
+ends the turn and tells the user to check the remote outcome before starting
+another turn.
 
 ### Reviewed Playwright download handoff (#0482)
 
@@ -819,9 +823,12 @@ Write validation limits the allowed fields and content to 3,600 UTF-8 bytes
 and rejects common forms of private or executable material. The human review
 checks the exact text for private data, prior arguments, transient state and
 approval decisions. The automatic drafting path derives suggestions from
-successful tool identities and safe status metadata. It never copies raw
-tool results, page text, conversation text, attachment contents or model
-outputs into a draft.
+successful tool identities and safe status metadata. It uses the MCP registration
+recorded by the source call. Missing evidence or a changed registration requires
+a fresh source run. Suggested export steps require both a successful capture and
+a reviewed attachment from that registration. The drafting path excludes raw
+tool results, page text, conversation text, attachment contents and model
+outputs.
 
 An Admin turn with Data access looks up a procedure **before the first
 model request**. The composer can select an exact playbook ID. The lookup

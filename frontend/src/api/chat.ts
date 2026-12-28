@@ -220,7 +220,7 @@ export interface ToolPolicyService {
 export interface ToolPolicies {
   enabled: boolean
   services: ToolPolicyService[]
-  builtins: { name: string; review: boolean }[]
+  builtins: { name: string; review: boolean; opens_import_preview?: boolean }[]
   history: {
     id: number
     at: string

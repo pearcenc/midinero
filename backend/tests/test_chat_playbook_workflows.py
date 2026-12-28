@@ -174,6 +174,8 @@ class PlaywrightFixture:
                         uri = f"playwright-download://{uuid4()}"
                         self.private_uris.add(uri)
                         state["resources"] = {uri: self.download}
+                    if self.mode == "lost_click_reply":
+                        return Response(status_code=502)
                     result = self.tool_result("### Result\nClicked the export control.")
         elif method == "resources/list":
             self.calls.append((session_id, method, None))
@@ -280,6 +282,10 @@ class ScriptedModel:
                         args = {"tabIndex": 0}
                 if remote == "browser_click":
                     args = {"ref": "e3"}
+            elif len(returns) == len(stages) and "effect is unknown" in str(
+                returns[-1].content
+            ):
+                name, args = tool_name("browser_click"), {"ref": "e3"}
             else:
                 reply = (
                     "Statement handoff completed."
@@ -923,6 +929,17 @@ async def test_durable_policy_scopes_and_file_binding(fixtures, tmp_path, monkey
     original = f"/api/chat/sessions/{original_chat}/tool-policies"
     other = f"/api/chat/sessions/{other_chat}/tool-policies"
 
+    builtins = {
+        item["name"]: item for item in (await client.get(original)).json()["builtins"]
+    }
+    assert builtins["open_import"] == {
+        "name": "open_import",
+        "review": False,
+        "opens_import_preview": True,
+    }
+    assert builtins["update_ledger_entry"]["review"]
+    assert not builtins["get_account"]["review"]
+
     async def change(path, mode, tool=None):
         response = await client.put(
             path, json=service_update(service, mode=mode, tool=tool)
@@ -1284,3 +1301,99 @@ async def test_playbook_archive_stale_review_and_expiry(fixtures):
     assert unresolved["reference_problems"] == ["Account unavailable or replaced"]
     missing = await stream(client, await new_chat(client), "Review fixture ledger")
     assert event(missing, "error")["error_code"] == "playbook_reference"
+
+
+async def test_lost_mcp_reply_stops_the_turn_before_a_second_click(fixtures):
+    client, browser, _, endpoint = fixtures
+    service = await register_browser(client, endpoint)
+    chat = await new_chat(client)
+    response = await client.put(
+        f"/api/chat/sessions/{chat}/tool-policies",
+        json=service_update(service, mode="always"),
+    )
+    assert response.status_code == 204
+
+    browser.mode = "lost_click_reply"
+    trace = await stream(client, chat, "Teach the January statement handoff")
+
+    assert not approved_calls(trace)
+    assert [name for _, name, _ in browser.calls] == [
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_capture_downloads",
+        "browser_click",
+    ]
+    terminal = event(trace, "error")
+    assert terminal["error_code"] == "external_mcp_outcome_unknown"
+    assert "Check the service for the outcome" in terminal["detail"]
+
+
+@pytest.mark.parametrize("mode", ["prompt", "always"])
+async def test_drafts_keep_the_verified_mcp_registration_and_skip_unperformed_steps(
+    fixtures, mode
+):
+    client, _, _, endpoint = fixtures
+    service = await register_browser(client, endpoint)
+    chat = await new_chat(client)
+    response = await client.put(
+        f"/api/chat/sessions/{chat}/tool-policies",
+        json=service_update(service, mode=mode),
+    )
+    assert response.status_code == 204
+    trace = await stream(client, chat, "Collect January statement")
+    assert len(approved_calls(trace)) == (mode == "prompt")
+    turn_id = event(trace, "turn_started")["turn_id"]
+    drafts_path = f"/api/chat/sessions/{chat}/playbook-drafts"
+
+    async def draft_from_source():
+        created = await client.post(drafts_path, json={"source_turn_id": turn_id})
+        assert created.status_code == 201, created.text
+        return created.json()
+
+    draft = await draft_from_source()
+    expected_reference = {
+        "kind": "mcp_tool",
+        "service_id": service["id"],
+        "tool": "browser_tabs",
+        "revision": service_update(service, mode=mode)["revision"],
+    }
+    assert draft["evidence"]["ready"]
+    assert draft["body"]["references"] == [expected_reference]
+    assert draft["body"]["procedure"] == [
+        "Describe the reusable procedure after verifying the result."
+    ]
+
+    review_path = f"{drafts_path}/{draft['id']}/review"
+    reviewed = await client.put(
+        review_path,
+        json={
+            "version": draft["version"],
+            "body": draft["body"],
+            "confirmed_outcome": True,
+        },
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    response = await client.put(
+        f"/api/settings/chat-mcp/{service['id']}",
+        json=registration_body(service, url=endpoint + "/replacement"),
+    )
+    assert response.status_code == 200
+    assert (
+        service_update(response.json(), mode=mode)["revision"]
+        != expected_reference["revision"]
+    )
+
+    rebound = await draft_from_source()
+    assert not rebound["evidence"]["ready"]
+    assert "registration changed" in rebound["evidence"]["status"]
+    assert rebound["body"]["references"] == [expected_reference]
+    assert (
+        await client.post(
+            f"{drafts_path}/{draft['id']}/accept",
+            json={
+                "token": reviewed.json()["review_token"],
+                "version": reviewed.json()["version"],
+            },
+        )
+    ).status_code == 409
+    assert (await client.get("/api/settings/playbooks")).json() == []

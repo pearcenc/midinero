@@ -17,6 +17,7 @@ import {
 import { useDataSyncStore } from '@/stores/dataSync'
 import { useChatStore } from '@/stores/chat'
 import type { ChatMessage, ChatSession, ChatUpload } from '@/api/types'
+import { listPlaybookDrafts, listPlaybooks, type PlaybookDraft } from '@/api/playbooks'
 
 vi.mock('@/api/chat', () => ({
   approveGrant: vi.fn(),
@@ -30,6 +31,12 @@ vi.mock('@/api/chat', () => ({
   updateSession: vi.fn(),
   uploadFiles: vi.fn(),
   deleteUpload: vi.fn(),
+}))
+
+vi.mock('@/api/playbooks', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/playbooks')>()),
+  listPlaybooks: vi.fn(),
+  listPlaybookDrafts: vi.fn(),
 }))
 
 const upload = (over: Partial<ChatUpload> = {}): ChatUpload => ({
@@ -571,6 +578,7 @@ describe('ChatPanel', () => {
       enabled: true,
       builtins: [
         { name: 'get_account', review: false },
+        { name: 'open_import', review: false, opens_import_preview: true },
         { name: 'update_ledger_entry', review: true },
       ],
       history: [],
@@ -631,10 +639,19 @@ describe('ChatPanel', () => {
     expect(wrapper.text()).toContain('Unavailable')
     const builtins = wrapper.get('[aria-labelledby="builtin-tool-approvals-title"]')
     expect(builtins.isVisible()).toBe(true)
-    expect(builtins.findAll('dl > div').map((row) => row.text())).toEqual([
-      'get_accountNo approval required',
-      'update_ledger_entryPrompt · Exact-change review',
-    ])
+    const statusByTool = Object.fromEntries(
+      builtins
+        .findAll('dl > div')
+        .map((row) => [
+          row.get('dt').text(),
+          row.get('dd').text().replace(/\s+/g, ' '),
+        ]),
+    )
+    expect(statusByTool).toEqual({
+      get_account: 'No approval required',
+      open_import: 'No approval required · Import commit requires separate review',
+      update_ledger_entry: 'Prompt · Exact-change review',
+    })
     expect(wrapper.get('[data-test="approval-list"]').attributes('style')).toContain(
       'display: none',
     )
@@ -647,6 +664,60 @@ describe('ChatPanel', () => {
       'Keep this draft',
     )
     expect(store.pendingApprovals).toHaveLength(1)
+  })
+
+  it('keeps another chat’s draft out of the picker while a request is pending or fails', async () => {
+    const first = session({ tools_enabled: true })
+    const second = session({ id: 6, tools_enabled: true })
+    const fromFirst: PlaybookDraft = {
+      id: 'draft-a',
+      session_id: first.id,
+      source_turn_id: 3,
+      playbook_id: null,
+      base_revision: 0,
+      version: 1,
+      state: 'draft',
+      review_token: null,
+      expires_at: '2027-01-01T00:00:00Z',
+      evidence: { ready: true, status: 'Ready' },
+      body: {
+        title: 'First chat draft',
+        aliases: [],
+        scope: 'Monthly balance',
+        procedure: ['Read the balance'],
+        success_checks: ['Compare the total'],
+        pause_conditions: ['Pause for missing data'],
+        references: [],
+      },
+    }
+    let rejectPending!: (reason: Error) => void
+    const pending = new Promise<PlaybookDraft[]>((_resolve, reject) => {
+      rejectPending = reject
+    })
+    vi.mocked(listSessions).mockResolvedValue([first, second])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(listPlaybooks).mockResolvedValue([])
+    vi.mocked(listPlaybookDrafts).mockImplementation((chatId) =>
+      chatId === first.id ? Promise.resolve([fromFirst]) : pending,
+    )
+
+    const { wrapper, store } = await mountPanel()
+    await store.selectSession(first.id)
+    await wrapper.get('button[aria-label="Playbooks"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[aria-label="Chat playbooks"]').text()).toContain(
+      'First chat draft',
+    )
+
+    await store.selectSession(second.id)
+    await wrapper.get('button[aria-label="Playbooks"]').trigger('click')
+    const picker = wrapper.get('[aria-label="Chat playbooks"]')
+    expect(picker.text()).not.toContain('First chat draft')
+    rejectPending(new Error('Draft listing is unavailable'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('Draft listing is unavailable')
+    expect(picker.text()).not.toContain('First chat draft')
+    expect(store.playbookDraft).toBeNull()
   })
 
   it('requires one explicit file selection with its initiating chat and turn', async () => {

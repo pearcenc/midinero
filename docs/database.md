@@ -361,7 +361,11 @@ optional original tool name, optional chat scope and enrolled database
 binding. Session scope uses the chat ID and durable scope uses zero. A
 policy change and its `chat_tool_policy_events` row share one SQLite
 transaction. The table records structured rule IDs, modes and scopes.
-Automatic call audits include the policy that actually applied at dispatch.
+External call audits record the dispatched service ID, original tool name and
+registration revision in the approval metadata. Automatic call audits also
+include the policy applied at dispatch. A successful attachment audit records
+the capture registration, so playbook drafts can verify the handoff against its
+source call.
 
 The private app-wide settings file holds the installation UUID. The
 enrollment binding combines that UUID with the canonical SQLite path and

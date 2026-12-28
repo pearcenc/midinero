@@ -403,6 +403,9 @@ class DownloadCapture:
             call_id,
             human_decision=outcome,
             executed=error is None,
+            approval_selection={
+                "mcp_registration": self.scope.registration_reference()
+            },
             terminal_status="succeeded"
             if error is None
             else "failed"

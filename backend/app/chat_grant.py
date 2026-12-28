@@ -91,6 +91,14 @@ class McpApprovalScope:
     revision: str
     tool: str | None = None
 
+    def registration_reference(self) -> dict[str, object]:
+        return {
+            "kind": "mcp_tool",
+            "service_id": self.service_id,
+            "tool": self.tool,
+            "revision": self.revision,
+        }
+
 
 @dataclass(frozen=True)
 class ApprovalProposal:

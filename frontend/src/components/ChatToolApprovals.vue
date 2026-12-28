@@ -168,7 +168,12 @@ function historyLabel(item: ToolPolicies['history'][number]): string {
           <div v-for="tool in policies.builtins" :key="tool.name">
             <dt>{{ tool.name }}</dt>
             <dd v-if="tool.review"><strong>Prompt</strong> · Exact-change review</dd>
-            <dd v-else>No approval required</dd>
+            <dd v-else>
+              No approval required
+              <small v-if="tool.opens_import_preview">
+                · Import commit requires separate review
+              </small>
+            </dd>
           </div>
         </dl>
       </section>

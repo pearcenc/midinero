@@ -409,6 +409,10 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                     return await blocked()
             if remote_name == chat_capture.CAPTURE_TOOL:
                 self._capture = None
+            audit_selection = {
+                **(policy or {}),
+                "mcp_registration": scope.registration_reference(),
+            }
             try:
                 async with asyncio.timeout(45):
                     result = await session.call_tool(
@@ -416,26 +420,27 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                         tool_args,
                         read_timeout_seconds=timedelta(seconds=45),
                     )
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                error_code = "external_mcp_outcome_unknown"
                 await runtime.audit.record_decision(
                     call_id,
                     human_decision=audit_decision,
-                    approval_selection=policy,
+                    approval_selection=audit_selection,
                     executed=False,
                     terminal_status="failed",
-                    error_code="external_mcp_outcome_unknown",
+                    error_code=error_code,
                 )
                 error = (
                     "The MCP call did not return a result. Its effect is unknown. "
-                    "Do not retry automatically."
+                    "Check the service for the outcome before starting a new turn."
                 )
                 await finish(approved=True, error=error)
-                return error
+                raise ChatTurnAborted(error_code, error) from exc
 
             await runtime.audit.record_decision(
                 call_id,
                 human_decision=audit_decision,
-                approval_selection=policy,
+                approval_selection=audit_selection,
                 executed=not result.isError,
                 terminal_status="failed" if result.isError else "succeeded",
             )
