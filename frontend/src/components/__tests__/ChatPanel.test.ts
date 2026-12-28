@@ -569,7 +569,10 @@ describe('ChatPanel', () => {
     vi.mocked(listMessages).mockResolvedValue([])
     vi.mocked(getToolPolicies).mockResolvedValue({
       enabled: true,
-      builtins: [{ name: 'update_ledger_entry', review: true }],
+      builtins: [
+        { name: 'get_account', review: false },
+        { name: 'update_ledger_entry', review: true },
+      ],
       history: [],
       services: [
         {
@@ -626,6 +629,12 @@ describe('ChatPanel', () => {
     expect(wrapper.text()).toContain('1 exception')
     expect(wrapper.text()).toContain('From service')
     expect(wrapper.text()).toContain('Unavailable')
+    const builtins = wrapper.get('[aria-labelledby="builtin-tool-approvals-title"]')
+    expect(builtins.isVisible()).toBe(true)
+    expect(builtins.findAll('dl > div').map((row) => row.text())).toEqual([
+      'get_accountNo approval required',
+      'update_ledger_entryPrompt · Exact-change review',
+    ])
     expect(wrapper.get('[data-test="approval-list"]').attributes('style')).toContain(
       'display: none',
     )

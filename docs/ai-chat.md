@@ -108,9 +108,9 @@ service ID to avoid collisions. An unavailable service contributes no tools.
 The composer’s **Tool approvals** manager shows registered services, selected
 tools and effective rules. It uses saved registration metadata and the last
 observed catalog, so it opens even when a service is offline. A service with no
-current catalog observation shows availability as unchecked. Built-in reads
-show **No approval required**. Built-in financial mutations keep their
-exact-change review.
+current catalog observation shows availability as unchecked. The manager lists
+built-in tools in their own section. Built-in reads show **No approval required**
+and built-in financial mutations show **Prompt** for exact-change review.
 
 An exact tool rule overrides the service default. At either level, a rule for
 the current chat overrides a durable rule. With neither rule, the tool prompts.

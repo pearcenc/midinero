@@ -93,6 +93,7 @@ function historyLabel(item: ToolPolicies['history'][number]): string {
     <p v-if="error" class="mn-error" role="alert">{{ error }}</p>
     <p v-else-if="!policies" role="status">Loading tool policies…</p>
     <template v-if="policies">
+      <h4>External MCP tools</h4>
       <p v-if="!policies.services.length">No external MCP services are configured.</p>
       <section v-for="service in policies.services" :key="service.id">
         <fieldset
@@ -160,18 +161,17 @@ function historyLabel(item: ToolPolicies['history'][number]): string {
           </div>
         </fieldset>
       </section>
-      <details>
-        <summary>Built-in tools</summary>
+      <section aria-labelledby="builtin-tool-approvals-title">
+        <h4 id="builtin-tool-approvals-title">Built-in tools</h4>
         <p v-if="!policies.enabled">Unavailable while Data access is off.</p>
-        <ul>
-          <li v-for="tool in policies.builtins" :key="tool.name">
-            {{ tool.name }} ·
-            {{
-              tool.review ? 'Prompt for exact-change review' : 'No approval required'
-            }}
-          </li>
-        </ul>
-      </details>
+        <dl class="builtin-policies">
+          <div v-for="tool in policies.builtins" :key="tool.name">
+            <dt>{{ tool.name }}</dt>
+            <dd v-if="tool.review"><strong>Prompt</strong> · Exact-change review</dd>
+            <dd v-else>No approval required</dd>
+          </div>
+        </dl>
+      </section>
       <details v-if="policies.history.length">
         <summary>Policy history</summary>
         <ul>
@@ -208,6 +208,21 @@ fieldset {
 }
 legend {
   font-weight: 600;
+}
+.builtin-policies {
+  margin: 8px 0;
+}
+.builtin-policies > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+.builtin-policies dd {
+  margin: 0;
 }
 .child {
   margin-inline-start: 20px;
