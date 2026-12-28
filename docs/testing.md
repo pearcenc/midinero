@@ -458,7 +458,9 @@ local-file escape checks in Electron. It records external-browser launches and
 asserts none occur. The test supports `MIDINERO_BUNDLE`; after `make desktop`,
 `./scripts/run-bundle-check.sh e2e/report-boundary.spec.ts --grep 'built report runtime'`
 launches a relocated copy with its bundled interpreter, parser dependencies and
-frontend runtime. A normal checkout run uses `node scripts/run-desktop-tests.mjs
+frontend runtime. If Playwright fails, the runner prints the end of the
+disposable backend log and the available disk space before removing the copy.
+A normal checkout run uses `node scripts/run-desktop-tests.mjs
 e2e/report-boundary.spec.ts`.
 
 Report tool tests (#0370) cover exact pre-validation audit arguments, invalid
