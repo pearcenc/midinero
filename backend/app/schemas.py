@@ -1166,6 +1166,7 @@ class ChatSessionUpdate(BaseModel):
 class ChatMcpApprovalOut(BaseModel):
     id: str
     name: str
+    tool: str | None = None
 
 
 class ChatSessionOut(BaseModel):

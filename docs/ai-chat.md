@@ -106,9 +106,12 @@ An Admin turn with Data access uses one MCP session per available service.
 Pydantic AI receives only the selected tools, with names prefixed by the
 service ID to avoid collisions. An unavailable service contributes no tools.
 The chat approval card shows the endpoint, tool, and arguments. **Approve
-once** authorizes that call. **Approve for this chat** authorizes the current
-call and subsequent calls to the selected tools from that service in the same
-conversation. The panel shows the active approval with a **Revoke** button.
+once** authorizes that call. **Allow this tool for this chat** authorizes
+future calls to the same tool, regardless of its arguments. **Allow all
+selected tools for this chat** covers the entire selected tool set for the
+service. Both also approve the current call and last for that conversation.
+The panel lists the active approvals with **Revoke** buttons. A service-wide
+approval replaces any individual tool approvals for that service.
 Approval is held in memory and clears on backend restart. Editing the
 registration invalidates its approval, and disabling Data access or archiving
 the chat clears the chat's approvals. Authorization for subsequent calls is
@@ -333,10 +336,11 @@ External MCP services ◄────────── app/chat_mcp.py         
   (no deadlock). The two grant endpoints
   (`POST /grants/{id}/approved` / `/denied`) resolve the in-process grant so the
   stream resumes with a `tool_result`. External MCP approval frames include
-  `mcp_service` and `mcp_session_id`. The approved endpoint accepts
-  `approve_for_chat: true` for these grants. Session summaries list active
-  `mcp_approvals`, and `DELETE /sessions/{session_id}/mcp-approvals/{service_id}`
-  revokes the approval. Built-in grants accept approvals for the pending call.
+  `mcp_service`, `mcp_tool`, and `mcp_session_id`. The approved endpoint accepts
+  `approve_for_chat: true` for the service or `approve_tool_for_chat: true` for
+  the pending tool. Session summaries list active `mcp_approvals`.
+  `DELETE /sessions/{session_id}/mcp-approvals/{service_id}` revokes a service
+  approval. Pass the `tool` query parameter to revoke an individual tool. Built-in grants accept approvals for the pending call.
   `set_labels_batch` approval frames additionally carry one opaque, grant-bound
   selection token per logical target row. All rows start selected; approval
   accepts a non-empty token list, resolves it against that pending grant, and

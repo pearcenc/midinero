@@ -230,7 +230,10 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
         }
         async with runtime.write_lock:
             scope = McpApprovalScope(
-                runtime.session_id, self.service.id, self.service.approval_revision()
+                runtime.session_id,
+                self.service.id,
+                self.service.approval_revision(),
+                remote_name,
             )
             grant_id: str | None = None
 
@@ -285,6 +288,7 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                         "safety_verdict": "allow",
                         "requires_care": True,
                         "mcp_session_id": runtime.session_id,
+                        "mcp_tool": remote_name,
                         "mcp_service": {
                             "id": self.service.id,
                             "name": self.service.name,

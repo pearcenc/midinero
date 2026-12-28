@@ -706,6 +706,7 @@ export type ChatRole = 'user' | 'assistant'
 export interface ChatMcpApproval {
   id: string
   name: string
+  tool?: string | null
 }
 
 export interface ChatSession {

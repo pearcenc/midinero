@@ -38,6 +38,7 @@ export type ApprovalRequestEvent = {
   safety_verdict: string
   requires_care?: boolean
   mcp_service?: ChatMcpApproval
+  mcp_tool?: string
   mcp_session_id?: number
 }
 export type ToolResultEvent = {
@@ -169,18 +170,21 @@ export function closeMessageStream(sessionId: number): void {
   streamControllers.get(sessionId)?.abort()
 }
 
+export type McpChatApprovalScope = 'service' | 'tool'
+
 /** Approve a pending write-grant; the suspended write tool then executes. */
 export async function approveGrant(
   grantId: string,
   selectionIds?: string[],
-  approveForChat = false,
+  scope?: McpChatApprovalScope,
 ): Promise<void> {
   await request(
     `/api/chat/grants/${grantId}/approved`,
-    selectionIds || approveForChat
+    selectionIds || scope
       ? jsonInit('POST', {
           selection_ids: selectionIds,
-          approve_for_chat: approveForChat || undefined,
+          approve_for_chat: scope === 'service' || undefined,
+          approve_tool_for_chat: scope === 'tool' || undefined,
         })
       : { method: 'POST' },
   )
@@ -189,8 +193,10 @@ export async function approveGrant(
 export async function revokeMcpApproval(
   sessionId: number,
   serviceId: string,
+  tool?: string | null,
 ): Promise<void> {
-  await request(`/api/chat/sessions/${sessionId}/mcp-approvals/${serviceId}`, {
+  const query = tool ? `?${new URLSearchParams({ tool })}` : ''
+  await request(`/api/chat/sessions/${sessionId}/mcp-approvals/${serviceId}${query}`, {
     method: 'DELETE',
   })
 }

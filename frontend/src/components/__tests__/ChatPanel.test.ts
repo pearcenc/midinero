@@ -524,37 +524,48 @@ describe('ChatPanel', () => {
     expect(wrapper.find('[data-test="approval-card"]').exists()).toBe(false)
   })
 
-  it('approves an MCP service for this chat and exposes revocation', async () => {
-    vi.mocked(listSessions).mockResolvedValue([session({ tools_enabled: true })])
-    vi.mocked(listMessages).mockResolvedValue([])
-    vi.mocked(approveGrant).mockResolvedValue(undefined)
-    vi.mocked(revokeMcpApproval).mockResolvedValue(undefined)
-    const { wrapper, store } = await mountPanel()
-    await store.openChat(5)
-    await flushPromises()
-    store.pendingApprovals.push({
-      type: 'approval_request',
-      grantId: 'browser',
-      tool: 'external_mcp_browser_click',
-      description: 'Call browser_click on Laptop',
-      changes: { columns: ['Tool'], rows: [['browser_click']] },
-      safety_verdict: 'allow',
-      mcp_service: { id: 'laptop', name: 'Laptop' },
-      mcp_session_id: 5,
-    })
-    await flushPromises()
-    expect(wrapper.get('[data-test="approval-approve"]').text()).toBe('Approve once')
-    await wrapper.get('[data-test="approval-approve-chat"]').trigger('click')
-    await flushPromises()
-    expect(approveGrant).toHaveBeenCalledWith('browser', undefined, true)
-    expect(wrapper.get('[data-test="mcp-chat-approval"]').text()).toContain(
-      'Laptop approved for this chat',
-    )
-    await wrapper.get('[aria-label="Revoke Laptop chat approval"]').trigger('click')
-    await flushPromises()
-    expect(revokeMcpApproval).toHaveBeenCalledWith(5, 'laptop')
-    expect(wrapper.find('[data-test="mcp-chat-approval"]').exists()).toBe(false)
-  })
+  it.each(['service', 'tool'] as const)(
+    'approves an MCP %s for this chat and exposes revocation',
+    async (scope) => {
+      vi.mocked(listSessions).mockResolvedValue([session({ tools_enabled: true })])
+      vi.mocked(listMessages).mockResolvedValue([])
+      vi.mocked(approveGrant).mockResolvedValue(undefined)
+      vi.mocked(revokeMcpApproval).mockResolvedValue(undefined)
+      const { wrapper, store } = await mountPanel()
+      await store.openChat(5)
+      await flushPromises()
+      store.pendingApprovals.push({
+        type: 'approval_request',
+        grantId: 'browser',
+        tool: 'external_mcp_browser_click',
+        description: 'Call browser_click on Laptop',
+        changes: { columns: ['Tool'], rows: [['browser_click']] },
+        safety_verdict: 'allow',
+        mcp_service: { id: 'laptop', name: 'Laptop' },
+        mcp_tool: 'browser_click',
+        mcp_session_id: 5,
+      })
+      await flushPromises()
+      expect(wrapper.get('[data-test="approval-approve"]').text()).toBe('Approve once')
+      const button =
+        scope === 'tool' ? 'approval-approve-tool' : 'approval-approve-chat'
+      await wrapper.get(`[data-test="${button}"]`).trigger('click')
+      await flushPromises()
+      expect(approveGrant).toHaveBeenCalledWith('browser', undefined, scope)
+      const label = scope === 'tool' ? 'Laptop · browser_click' : 'Laptop'
+      const revokeLabel = scope === 'tool' ? 'Laptop browser_click' : 'Laptop'
+      expect(wrapper.get('[data-test="mcp-chat-approval"]').text()).toContain(
+        `${label} approved for this chat`,
+      )
+      await wrapper
+        .get(`[aria-label="Revoke ${revokeLabel} chat approval"]`)
+        .trigger('click')
+      await flushPromises()
+      const args = scope === 'tool' ? [5, 'laptop', 'browser_click'] : [5, 'laptop']
+      expect(revokeMcpApproval).toHaveBeenCalledWith(...args)
+      expect(wrapper.find('[data-test="mcp-chat-approval"]').exists()).toBe(false)
+    },
+  )
 
   it('always exposes batch label names even when its table contains only payees', async () => {
     vi.mocked(listSessions).mockResolvedValue([session()])

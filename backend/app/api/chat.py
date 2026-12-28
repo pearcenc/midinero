@@ -150,13 +150,18 @@ def _mcp_approval_status(session_id: int) -> list[ChatMcpApprovalOut]:
     scopes = _APPROVALS.mcp_approvals(session_id) if _APPROVALS is not None else ()
     if not scopes:
         return []
-    revisions = {scope.service_id: scope.revision for scope in scopes}
-    return [
-        ChatMcpApprovalOut(id=service.id, name=service.name)
+    services = {
+        service.id: service
         for service in chat_mcp.SERVICES.validate_python(
             settings_file.values()["chat_mcp_services"]
         )
-        if service.enabled and revisions.get(service.id) == service.approval_revision()
+        if service.enabled
+    }
+    return [
+        ChatMcpApprovalOut(id=service.id, name=service.name, tool=scope.tool)
+        for scope in scopes
+        if (service := services.get(scope.service_id)) is not None
+        and scope.revision == service.approval_revision()
     ]
 
 
@@ -739,11 +744,11 @@ async def cancel_turn(
 )
 @read_safe
 async def revoke_mcp_approval(
-    session_id: int, service_id: str, session: SessionDep
+    session_id: int, service_id: str, session: SessionDep, tool: str | None = None
 ) -> Response:
     if await repo.get_chat_session(session, session_id) is None:
         raise HTTPException(status_code=404, detail="chat session not found")
-    _approvals().revoke_mcp_approval(session_id, service_id)
+    _approvals().revoke_mcp_approval(session_id, service_id, tool)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -753,6 +758,7 @@ async def approve_grant(
     session: SessionDep,
     selection_ids: Annotated[list[str] | None, Body(embed=True)] = None,
     approve_for_chat: Annotated[bool, Body(embed=True)] = False,
+    approve_tool_for_chat: Annotated[bool, Body(embed=True)] = False,
 ) -> dict[str, str]:
     """Approve a pending write grant; the suspended write tool then executes."""
     proposal = _approvals().get_proposal(grant_id)
@@ -761,18 +767,25 @@ async def approve_grant(
         if proposal and proposal.turn_id
         else None
     )
-    if approve_for_chat and proposal and turn and turn.status == ChatTurnStatus.ACTIVE:
+    if (
+        (approve_for_chat or approve_tool_for_chat)
+        and proposal
+        and turn
+        and turn.status == ChatTurnStatus.ACTIVE
+    ):
         scope = proposal.mcp_scope
         chat_session = await repo.get_chat_session(session, turn.session_id)
         if (
             scope is None
             or selection_ids is not None
+            or (approve_for_chat and approve_tool_for_chat)
+            or (approve_tool_for_chat and scope.tool is None)
             or scope.session_id != turn.session_id
             or chat_session is None
             or not chat_session.tools_enabled
         ):
             raise HTTPException(
-                422, "This grant cannot approve a service for the chat."
+                422, "This grant does not support approval for the chat."
             )
     if (
         turn is None
@@ -782,6 +795,7 @@ async def approve_grant(
             "approved",
             selection_ids=selection_ids,
             approve_for_chat=approve_for_chat,
+            approve_tool_for_chat=approve_tool_for_chat,
         )
     ):
         raise HTTPException(

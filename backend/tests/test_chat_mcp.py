@@ -27,7 +27,7 @@ from app.main import app
 from app.models import ChatTurnStatus
 
 
-@pytest.mark.parametrize("decision", ["approved", "denied", "chat"])
+@pytest.mark.parametrize("decision", ["approved", "denied", "chat", "tool"])
 async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
     server = FastMCP("test")
     calls = []
@@ -75,14 +75,17 @@ async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
             session_id, turn_id = chat.id, turn.id
 
         approvals_requested = []
+        scope_option = (
+            "approve_tool_for_chat" if decision == "tool" else "approve_for_chat"
+        )
 
         async def approve(proposal):
             assert proposal.changes["rows"][0][1:] == ["echo", '{"text": "hello"}']
             approvals_requested.append(proposal)
-            if decision == "chat":
+            if decision in {"chat", "tool"}:
                 response = await client.post(
                     f"/api/chat/grants/{proposal.grant_id}/approved",
-                    json={"approve_for_chat": True},
+                    json={scope_option: True},
                 )
                 assert response.status_code == 200
                 return "approved"
@@ -121,11 +124,16 @@ async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
                 await agent.run("Call echo", deps=runtime)
             assert calls == []
         assert len(approvals_requested) == 1
-        if decision == "chat":
+        if decision in {"chat", "tool"}:
             scope = McpApprovalScope(
-                session_id, service.id, service.approval_revision()
+                session_id, service.id, service.approval_revision(), "echo"
             )
             assert broker.mcp_approved(scope)
+            assert broker.mcp_approved(
+                McpApprovalScope(
+                    session_id, service.id, service.approval_revision(), "hidden"
+                )
+            ) == (decision == "chat")
             assert not broker.mcp_approved(
                 McpApprovalScope(
                     session_id + 1, service.id, service.approval_revision()
@@ -142,7 +150,13 @@ async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
             listed = (await client.get("/api/chat/sessions")).json()
             assert next(row for row in listed if row["id"] == session_id)[
                 "mcp_approvals"
-            ] == [{"id": service.id, "name": service.name}]
+            ] == [
+                {
+                    "id": service.id,
+                    "name": service.name,
+                    "tool": "echo" if decision == "tool" else None,
+                }
+            ]
 
             async with SessionFactory() as db:
                 await repo.finish_chat_turn(db, turn_id, ChatTurnStatus.COMPLETED)
@@ -170,12 +184,13 @@ async def test_chat_mcp_settings_and_tool_call(monkeypatch, decision):
             )
             response = await client.post(
                 f"/api/chat/grants/{ordinary_grant}/approved",
-                json={"approve_for_chat": True},
+                json={scope_option: True},
             )
             assert response.status_code == 422
 
             revoked = await client.delete(
-                f"/api/chat/sessions/{session_id}/mcp-approvals/{service.id}"
+                f"/api/chat/sessions/{session_id}/mcp-approvals/{service.id}",
+                params={"tool": "echo"} if decision == "tool" else None,
             )
             assert revoked.status_code == 204
             assert not broker.mcp_approved(scope)

@@ -23,7 +23,7 @@ import asyncio
 import math
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 # "approved" | "denied" | "timeout"
@@ -89,6 +89,7 @@ class McpApprovalScope:
     session_id: int
     service_id: str
     revision: str
+    tool: str | None = None
 
 
 @dataclass(frozen=True)
@@ -136,7 +137,9 @@ class PendingApprovalBroker:
         self._request_decision = request_decision
         self.timeout_seconds = timeout_seconds
         self._grants: dict[str, _PendingGrant] = {}
-        self._mcp_approvals: dict[int, dict[str, McpApprovalScope]] = {}
+        self._mcp_approvals: dict[
+            int, dict[tuple[str, str | None], McpApprovalScope]
+        ] = {}
         self._loop = asyncio.get_running_loop()
 
     def new_grant_id(self) -> str:
@@ -190,6 +193,7 @@ class PendingApprovalBroker:
         *,
         selection_ids: list[str] | None = None,
         approve_for_chat: bool = False,
+        approve_tool_for_chat: bool = False,
     ) -> bool:
         """Resolve a pending grant; ``False`` when unknown/already resolved."""
         grant = self._grants.get(grant_id)
@@ -202,13 +206,19 @@ class PendingApprovalBroker:
             if allowed is None or not set(selection_ids).issubset(allowed):
                 return False
             decision = ApprovalDecision(str(decision), tuple(selection_ids))
-        if approve_for_chat:
+        if approve_for_chat or approve_tool_for_chat:
             scope = grant.proposal.mcp_scope
             if scope is None or decision != "approved":
                 return False
-            self._mcp_approvals.setdefault(scope.session_id, {})[scope.service_id] = (
-                scope
-            )
+            if approve_tool_for_chat and (approve_for_chat or scope.tool is None):
+                return False
+            approvals = self._mcp_approvals.setdefault(scope.session_id, {})
+            if approve_for_chat:
+                scope = replace(scope, tool=None)
+                for key in tuple(approvals):
+                    if key[0] == scope.service_id:
+                        del approvals[key]
+            approvals[scope.service_id, scope.tool] = scope
         grant.future.set_result(decision)
         return True
 
@@ -216,19 +226,20 @@ class PendingApprovalBroker:
         return tuple(self._mcp_approvals.get(session_id, {}).values())
 
     def mcp_approved(self, scope: McpApprovalScope) -> bool:
-        return (
-            self._mcp_approvals.get(scope.session_id, {}).get(scope.service_id) == scope
+        approvals = self._mcp_approvals.get(scope.session_id, {})
+        return approvals.get((scope.service_id, scope.tool)) == scope or (
+            approvals.get((scope.service_id, None)) == replace(scope, tool=None)
         )
 
     def revoke_mcp_approval(
-        self, session_id: int, service_id: str | None = None
+        self, session_id: int, service_id: str | None = None, tool: str | None = None
     ) -> None:
         if service_id is None:
             self._mcp_approvals.pop(session_id, None)
             return
         approvals = self._mcp_approvals.get(session_id)
         if approvals is not None:
-            approvals.pop(service_id, None)
+            approvals.pop((service_id, tool), None)
             if not approvals:
                 self._mcp_approvals.pop(session_id, None)
 

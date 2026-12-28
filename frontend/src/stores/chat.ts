@@ -16,11 +16,13 @@ import {
 } from '@/api/chat'
 import type {
   ApprovalRequestEvent,
+  McpChatApprovalScope,
   OpenImportEvent,
   ReportUpdatedEvent,
 } from '@/api/chat'
 import type {
   ActivityEntry,
+  ChatMcpApproval,
   ChatMessage,
   ChatSession,
   ChatUpload,
@@ -276,22 +278,26 @@ export const useChatStore = defineStore('chat', () => {
   async function approve(
     approval: ApprovalRequestEvent,
     selectionIds?: string[],
-    approveForChat = false,
+    scope?: McpChatApprovalScope,
   ): Promise<void> {
     if (approving.value) return
     const sessionId = approval.mcp_session_id ?? activeSessionId.value
     const service = approval.mcp_service
     approving.value = true
     try {
-      if (approveForChat && service) {
-        await approveGrant(approval.grantId, undefined, true)
+      if (scope && service) {
+        const tool = scope === 'tool' ? approval.mcp_tool : undefined
+        if (scope === 'tool' && !tool) return
+        await approveGrant(approval.grantId, undefined, scope)
         sessionRead++
         loading.value = false
         const session = sessions.value.find((item) => item.id === sessionId)
         if (session) {
           session.mcp_approvals = [
-            ...(session.mcp_approvals ?? []).filter((item) => item.id !== service.id),
-            service,
+            ...(session.mcp_approvals ?? []).filter(
+              (item) => item.id !== service.id || (tool && item.tool !== tool),
+            ),
+            { ...service, tool },
           ]
         }
       } else if (selectionIds) await approveGrant(approval.grantId, selectionIds)
@@ -304,18 +310,20 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function revokeServiceApproval(serviceId: string): Promise<void> {
+  async function revokeServiceApproval(approval: ChatMcpApproval): Promise<void> {
     const sessionId = activeSessionId.value
     if (sessionId == null || approving.value) return
     approving.value = true
     try {
-      await revokeMcpApproval(sessionId, serviceId)
+      if (approval.tool) await revokeMcpApproval(sessionId, approval.id, approval.tool)
+      else await revokeMcpApproval(sessionId, approval.id)
       sessionRead++
       loading.value = false
       const session = sessions.value.find((item) => item.id === sessionId)
       if (session) {
         session.mcp_approvals = session.mcp_approvals?.filter(
-          (item) => item.id !== serviceId,
+          (item) =>
+            item.id !== approval.id || (item.tool ?? null) !== (approval.tool ?? null),
         )
       }
     } finally {

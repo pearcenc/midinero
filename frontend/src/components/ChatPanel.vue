@@ -18,8 +18,8 @@ import { storeToRefs } from 'pinia'
 import { useServerRefresh } from '@/stores/dataSync'
 import { useChatStore } from '@/stores/chat'
 import { deleteUpload, uploadFiles } from '@/api/chat'
-import type { ApprovalRequestEvent } from '@/api/chat'
-import type { ChatMessage, ChatUpload, SubTurn } from '@/api/types'
+import type { ApprovalRequestEvent, McpChatApprovalScope } from '@/api/chat'
+import type { ChatMcpApproval, ChatMessage, ChatUpload, SubTurn } from '@/api/types'
 import ChatSubTurnBubble from '@/components/ChatSubTurnBubble.vue'
 import ChatUploadChip from '@/components/ChatUploadChip.vue'
 import { renderChatContent, sanitizeChatUrl } from '@/utils/chatHtml'
@@ -228,19 +228,19 @@ function onToggleData(event: Event): void {
 
 async function onApprove(
   approval: ApprovalRequestEvent,
-  forChat = false,
+  scope?: McpChatApprovalScope,
 ): Promise<void> {
   try {
-    if (forChat) await store.approve(approval, undefined, true)
+    if (scope) await store.approve(approval, undefined, scope)
     else await store.approve(approval, selectedChanges.value[approval.grantId])
   } catch (cause) {
     store.error = cause instanceof Error ? cause.message : String(cause)
   }
 }
 
-async function onRevokeService(serviceId: string): Promise<void> {
+async function onRevokeService(approval: ChatMcpApproval): Promise<void> {
   try {
-    await store.revokeServiceApproval(serviceId)
+    await store.revokeServiceApproval(approval)
   } catch (cause) {
     store.error = cause instanceof Error ? cause.message : String(cause)
   }
@@ -368,17 +368,21 @@ onMounted(() => {
     <div v-if="activeSession?.mcp_approvals?.length" class="approval-list">
       <div
         v-for="service in activeSession.mcp_approvals"
-        :key="service.id"
+        :key="`${service.id}:${service.tool ?? ''}`"
         class="approval-card approval-session"
         data-test="mcp-chat-approval"
       >
-        <span>{{ service.name }} approved for this chat</span>
+        <span
+          >{{ service.name
+          }}<template v-if="service.tool"> · {{ service.tool }}</template> approved for
+          this chat</span
+        >
         <button
           type="button"
           class="mn-btn"
           :disabled="approving"
-          :aria-label="`Revoke ${service.name} chat approval`"
-          @click="onRevokeService(service.id)"
+          :aria-label="`Revoke ${service.name}${service.tool ? ` ${service.tool}` : ''} chat approval`"
+          @click="onRevokeService(service)"
         >
           Revoke
         </button>
@@ -435,15 +439,6 @@ onMounted(() => {
         >
           This action is destructive and cannot be undone.
         </p>
-        <p
-          v-if="
-            approval.mcp_service && approval.mcp_session_id === store.activeSessionId
-          "
-          class="approval-description"
-        >
-          Approving for this chat lets {{ approval.mcp_service.name }} run any of its
-          selected tools in this conversation until you revoke access.
-        </p>
         <div class="approval-actions">
           <!-- No role gate here: a ReadOnly session's agent is built without
                every write tool (#0186, #0191), so no approval card can reach a
@@ -458,14 +453,25 @@ onMounted(() => {
           </button>
           <button
             v-if="
+              approval.mcp_tool && approval.mcp_session_id === store.activeSessionId
+            "
+            class="mn-btn"
+            :disabled="approving"
+            data-test="approval-approve-tool"
+            @click="onApprove(approval, 'tool')"
+          >
+            Allow this tool for this chat
+          </button>
+          <button
+            v-if="
               approval.mcp_service && approval.mcp_session_id === store.activeSessionId
             "
             class="mn-btn"
             :disabled="approving"
             data-test="approval-approve-chat"
-            @click="onApprove(approval, true)"
+            @click="onApprove(approval, 'service')"
           >
-            Approve for this chat
+            Allow all selected tools for this chat
           </button>
           <button
             class="mn-btn"
