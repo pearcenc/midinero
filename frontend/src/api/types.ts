@@ -703,6 +703,20 @@ export interface MemoryPage {
 
 export type ChatRole = 'user' | 'assistant'
 
+export interface AppliedToolPolicy {
+  id: string
+  service_id: string
+  tool: string | null
+  mode: 'always' | 'session'
+  scope: 'durable' | 'session'
+}
+
+export interface ChatMcpApproval {
+  id: string
+  name: string
+  tool?: string | null
+}
+
 export interface ChatSession {
   id: number
   title: string | null
@@ -753,6 +767,7 @@ export interface ChatMessage {
   /** Files sent with a user message (#0414). */
   uploads?: ChatUpload[]
   id: number
+  turn_id?: number | null
   role: ChatRole
   content: string
   created_at: string
@@ -784,11 +799,16 @@ export interface SubTurn {
 }
 
 export interface ActivityEntry {
-  type: 'tool_result' | 'subturn' | 'provider_failure'
+  type: 'tool_result' | 'subturn' | 'provider_failure' | 'playbook_recalled'
+  playbook_id?: string
+  revision?: number
+  scope?: string
+  match?: string
   tool?: string
   kind?: 'read' | 'write' | 'search' | 'page_read' | 'report'
   ok?: boolean
   approved?: boolean
+  policy?: AppliedToolPolicy | null
   decision?: string
   error?: string
   title?: string

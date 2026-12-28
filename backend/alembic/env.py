@@ -39,7 +39,7 @@ target_metadata = Base.metadata
 
 def include_name(name: str | None, type_: str, parent_names: object) -> bool:
     """Leave the FTS5 table and its shadow tables out of autogenerate (#0327)."""
-    return not (type_ == "table" and models.is_memory_fts_table(name))
+    return not (type_ == "table" and models.is_app_fts_table(name))
 
 
 def run_migrations_offline() -> None:

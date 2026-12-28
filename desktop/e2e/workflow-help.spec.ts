@@ -38,8 +38,9 @@ test('packaged workflow help dismissal survives a new port and remains available
       'true',
     )
     await expect(page.getByTestId('help-dialog-bills')).not.toBeVisible()
-    await page.getByTestId('help-bills').focus()
-    await page.keyboard.press('Enter')
+    await page.bringToFront()
+    await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
+    await page.getByTestId('help-bills').press('Enter')
     await expect(page.getByTestId('help-dialog-bills')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('help-bills')).toBeFocused()

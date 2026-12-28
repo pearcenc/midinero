@@ -10,6 +10,7 @@ from the app-wide settings file; it does not open a listener (#0389, #0425).
 
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import sys
@@ -19,6 +20,10 @@ import uvicorn
 from fastapi import FastAPI
 
 from app.config import settings
+
+log = logging.getLogger("uvicorn.error")
+# Leave time for lifespan cleanup before the Windows shell's hard stop.
+DESKTOP_REQUEST_DRAIN_SECONDS = 5
 
 
 def desktop_port() -> int:
@@ -52,12 +57,26 @@ def main() -> None:
         return
     from app.main import app  # noqa: PLC0415
 
-    server = AppServer(uvicorn.Config(app, host=settings.host, port=settings.port))
-    if os.environ.get("MIDINERO_DESKTOP_STOP_ON_STDIN_EOF") == "1":
+    stop_on_desktop_eof = os.environ.get("MIDINERO_DESKTOP_STOP_ON_STDIN_EOF") == "1"
+    server = AppServer(
+        uvicorn.Config(
+            app,
+            host=settings.host,
+            port=settings.port,
+            timeout_graceful_shutdown=DESKTOP_REQUEST_DRAIN_SECONDS
+            if stop_on_desktop_eof
+            else None,
+        )
+    )
+    if stop_on_desktop_eof:
 
         def stop_on_eof() -> None:
-            sys.stdin.buffer.read()
-            server.should_exit = True
+            try:
+                sys.stdin.buffer.read()
+            except OSError:
+                log.warning("The desktop shutdown pipe closed with an I/O error")
+            finally:
+                server.should_exit = True
 
         Thread(target=stop_on_eof, daemon=True).start()
     server.run()

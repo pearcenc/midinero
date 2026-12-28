@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
+import type { PlaybookDraft } from '@/api/playbooks'
 
 import {
   approveGrant,
@@ -15,6 +16,7 @@ import {
 } from '@/api/chat'
 import type {
   ApprovalRequestEvent,
+  McpChatApprovalScope,
   OpenImportEvent,
   ReportUpdatedEvent,
 } from '@/api/chat'
@@ -46,11 +48,14 @@ export const useChatStore = defineStore('chat', () => {
   const importRequested = ref<OpenImportEvent | null>(null)
   const sessions = ref<ChatSession[]>([])
   const activeSessionId = ref<number | null>(null)
+  const playbookDraft = ref<PlaybookDraft | null>(null)
   const messages = ref<ChatMessage[]>([])
   /** Whether the global chat slide-out panel is open (feature #0054). */
   const open = ref(false)
   const loading = ref(false)
   const streaming = ref(false)
+  const streamSessionId = ref<number | null>(null)
+  let streamMessages: ChatMessage[] | null = null
   const activeTurnId = ref<number | null>(null)
   const streamingElapsedSeconds = ref(0)
   const stopping = ref(false)
@@ -144,17 +149,25 @@ export const useChatStore = defineStore('chat', () => {
   let messageRead = 0
 
   async function selectSession(id: number): Promise<void> {
+    const changed = activeSessionId.value !== id
     activeSessionId.value = id
     error.value = null
+    if (id === streamSessionId.value && streamMessages) {
+      messages.value = streamMessages
+      return
+    }
+    if (changed) messages.value = []
     await refreshMessages(false)
   }
 
   async function refreshMessages(passive = true): Promise<void | false> {
     const id = activeSessionId.value
-    if (id == null || (passive && streaming.value)) return
+    if (id == null || id === streamSessionId.value) return
     const request = ++messageRead
     const stale = () =>
-      request !== messageRead || activeSessionId.value !== id || streaming.value
+      request !== messageRead ||
+      activeSessionId.value !== id ||
+      id === streamSessionId.value
     try {
       const loaded = (await listMessages(id)).map(hydrateWorkTrail)
       if (stale()) return false
@@ -184,6 +197,11 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function toolOutcome(entry: ActivityEntry): string {
+    if (entry.policy) {
+      const rule = entry.policy.tool ? 'tool rule' : 'service rule'
+      const scope = entry.policy.scope === 'session' ? 'this chat' : 'standing'
+      return `${entry.ok ? 'Completed' : (entry.error ?? 'Failed')} · ${scope} ${rule}`
+    }
     if (entry.ok) {
       if (entry.kind === 'report' && entry.render_status) {
         if (entry.render_status === 'not_rendered' || entry.render_status === 'pending')
@@ -211,39 +229,41 @@ export const useChatStore = defineStore('chat', () => {
 
   function hydrateWorkTrail(message: ChatMessage): ChatMessage {
     if (message.role !== 'assistant' || !message.activity?.length) return message
-    const subTurns: SubTurn[] = message.activity.map((entry, index) =>
-      entry.type === 'provider_failure'
-        ? {
-            id: `activity-${message.id}-${index}`,
-            title: 'Provider interrupted',
-            summary: 'Completed results saved; task may be incomplete.',
-            text: null,
-            expanded: false,
-          }
-        : entry.type === 'subturn'
+    const subTurns: SubTurn[] = message.activity
+      .filter((entry) => entry.type !== 'playbook_recalled')
+      .map((entry, index) =>
+        entry.type === 'provider_failure'
           ? {
               id: `activity-${message.id}-${index}`,
-              title: entry.title || 'Working',
-              summary: entry.summary || null,
-              text: entry.text || null,
+              title: 'Provider interrupted',
+              summary: 'Completed results saved; task may be incomplete.',
+              text: null,
               expanded: false,
             }
-          : {
-              id: `activity-${message.id}-${index}`,
-              title:
-                entry.kind === 'report'
-                  ? `Report: ${entry.tool || 'tool'}`
-                  : entry.kind === 'write'
-                    ? `Write: ${entry.tool || 'tool'}`
-                    : `Read: ${entry.tool || 'tool'}`,
-              summary: toolOutcome(entry),
-              text: null,
-              tool: entry.tool,
-              kind: entry.kind,
-              args: entry.args,
-              expanded: false,
-            },
-    )
+          : entry.type === 'subturn'
+            ? {
+                id: `activity-${message.id}-${index}`,
+                title: entry.title || 'Working',
+                summary: entry.summary || null,
+                text: entry.text || null,
+                expanded: false,
+              }
+            : {
+                id: `activity-${message.id}-${index}`,
+                title:
+                  entry.kind === 'report'
+                    ? `Report: ${entry.tool || 'tool'}`
+                    : entry.kind === 'write'
+                      ? `Write: ${entry.tool || 'tool'}`
+                      : `Read: ${entry.tool || 'tool'}`,
+                summary: toolOutcome(entry),
+                text: null,
+                tool: entry.tool,
+                kind: entry.kind,
+                args: entry.args,
+                expanded: false,
+              },
+      )
     return { ...message, subTurns }
   }
 
@@ -272,11 +292,22 @@ export const useChatStore = defineStore('chat', () => {
   async function approve(
     approval: ApprovalRequestEvent,
     selectionIds?: string[],
+    scope?: McpChatApprovalScope,
   ): Promise<void> {
     if (approving.value) return
     approving.value = true
     try {
-      if (selectionIds) await approveGrant(approval.grantId, selectionIds)
+      if (
+        approval.approval_kind === 'attachment' &&
+        approval.mcp_session_id != null &&
+        approval.turn_id != null
+      ) {
+        await approveGrant(approval.grantId, selectionIds, undefined, {
+          chat_session_id: approval.mcp_session_id,
+          chat_turn_id: approval.turn_id,
+        })
+      } else if (scope) await approveGrant(approval.grantId, undefined, scope)
+      else if (selectionIds) await approveGrant(approval.grantId, selectionIds)
       else await approveGrant(approval.grantId)
       pendingApprovals.value = pendingApprovals.value.filter(
         (a) => a.grantId !== approval.grantId,
@@ -300,9 +331,13 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function send(content: string, uploads: ChatUpload[] = []): Promise<void> {
+  async function send(
+    content: string,
+    uploads: ChatUpload[] = [],
+    playbookId?: string,
+  ): Promise<void> {
     const sessionId = activeSessionId.value
-    if (sessionId == null) return
+    if (sessionId == null || streaming.value) return
     error.value = null
 
     messages.value.push({
@@ -320,21 +355,25 @@ export const useChatStore = defineStore('chat', () => {
         created_at: new Date().toISOString(),
       }) - 1
 
+    const turnMessages = messages.value
+    const assistant = turnMessages[assistantIndex]!
+    streamMessages = turnMessages
+    streamSessionId.value = sessionId
     messageRead++
     streaming.value = true
     activeTurnId.value = null
     streamingElapsedSeconds.value = 0
     stopping.value = false
     let sendError: string | null = null
+    let capturedUpload = false
     try {
       await sendMessage(
         sessionId,
         content,
         (event) => {
-          const assistant = messages.value[assistantIndex]
-          if (!assistant) return
           if (event.type === 'turn_started') {
             activeTurnId.value = event.turn_id
+            assistant.turn_id = event.turn_id
           } else if (event.type === 'heartbeat') {
             activeTurnId.value = event.turn_id
             streamingElapsedSeconds.value = event.elapsed_seconds
@@ -361,9 +400,13 @@ export const useChatStore = defineStore('chat', () => {
             }
             pendingApprovals.value = []
           } else if (event.type === 'error') {
-            messages.value.splice(assistantIndex, 1)
+            turnMessages.splice(assistantIndex, 1)
             pendingApprovals.value = []
             sendError = event.detail
+          } else if (event.type === 'playbook_recalled') {
+            assistant.activity = [...(assistant.activity ?? []), event]
+          } else if (event.type === 'playbook_draft') {
+            if (activeSessionId.value === sessionId) playbookDraft.value = event.draft
           } else if (event.type === 'open_import') {
             if (activeSessionId.value === sessionId && event.session_id === sessionId)
               importRequested.value = event
@@ -380,13 +423,17 @@ export const useChatStore = defineStore('chat', () => {
                   : event.kind === 'read'
                     ? `Read: ${event.tool}`
                     : `Write: ${event.tool}`,
-              summary: event.kind === 'write' ? 'Awaiting approval…' : 'In progress…',
+              summary:
+                event.kind === 'write' && event.status !== 'policy_approved'
+                  ? 'Awaiting approval…'
+                  : 'In progress…',
               expanded: false,
               tool: event.tool,
               kind: event.kind,
               args: event.args,
             })
           } else if (event.type === 'tool_result') {
+            if (event.tool === 'attach_mcp_resource' && event.ok) capturedUpload = true
             const toolTurn = [...(assistant.subTurns ?? [])]
               .reverse()
               .find((turn) => turn.tool === event.tool && turn.summary?.endsWith('…'))
@@ -424,6 +471,7 @@ export const useChatStore = defineStore('chat', () => {
           }
         },
         uploads.map((upload) => upload.id),
+        ...(playbookId ? ([playbookId] as const) : []),
       )
       if (stopping.value && sendError == null) {
         sendError = 'This chat turn was cancelled.'
@@ -432,13 +480,15 @@ export const useChatStore = defineStore('chat', () => {
       if (sendError == null && !stopping.value) {
         sendError = err instanceof Error ? err.message : String(err)
       }
-      messages.value.splice(assistantIndex, 1)
+      turnMessages.splice(assistantIndex, 1)
       pendingApprovals.value = []
       if (sendError == null && stopping.value) {
         sendError = 'This chat turn was cancelled.'
       }
     } finally {
       streaming.value = false
+      streamSessionId.value = null
+      streamMessages = null
       activeTurnId.value = null
       streamingElapsedSeconds.value = 0
       stopping.value = false
@@ -446,14 +496,22 @@ export const useChatStore = defineStore('chat', () => {
     // Refresh the list (derived title / recent ordering) without clobbering the
     // error we may have just recorded above.
     await loadSessions()
-    if (sendError != null) error.value = sendError
+    if (capturedUpload && activeSessionId.value === sessionId) await refreshMessages()
+    if (sendError != null && activeSessionId.value === sessionId)
+      error.value = sendError
   }
 
   /** Cancel the durable turn, then close the browser reader. */
   async function stop(): Promise<void> {
     const sessionId = activeSessionId.value
     const turnId = activeTurnId.value
-    if (sessionId == null || turnId == null || stopping.value) return
+    if (
+      sessionId == null ||
+      sessionId !== streamSessionId.value ||
+      turnId == null ||
+      stopping.value
+    )
+      return
     stopping.value = true
     try {
       await cancelTurn(sessionId, turnId)
@@ -468,12 +526,14 @@ export const useChatStore = defineStore('chat', () => {
   return {
     sessions,
     activeSessionId,
+    playbookDraft,
     reportRequested,
     importRequested,
     messages,
     open,
     loading,
     streaming,
+    streamSessionId,
     activeTurnId,
     streamingElapsedSeconds,
     stopping,

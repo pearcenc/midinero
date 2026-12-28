@@ -8,6 +8,7 @@ import {
   deleteUpload,
   listMessages,
   listSessions,
+  getToolPolicies,
   sendMessage,
   updateSession,
   uploadFiles,
@@ -16,6 +17,7 @@ import {
 import { useDataSyncStore } from '@/stores/dataSync'
 import { useChatStore } from '@/stores/chat'
 import type { ChatMessage, ChatSession, ChatUpload } from '@/api/types'
+import { listPlaybookDrafts, listPlaybooks, type PlaybookDraft } from '@/api/playbooks'
 
 vi.mock('@/api/chat', () => ({
   approveGrant: vi.fn(),
@@ -24,10 +26,17 @@ vi.mock('@/api/chat', () => ({
   denyGrant: vi.fn(),
   listMessages: vi.fn(),
   listSessions: vi.fn(),
+  getToolPolicies: vi.fn(),
   sendMessage: vi.fn(),
   updateSession: vi.fn(),
   uploadFiles: vi.fn(),
   deleteUpload: vi.fn(),
+}))
+
+vi.mock('@/api/playbooks', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/playbooks')>()),
+  listPlaybooks: vi.fn(),
+  listPlaybookDrafts: vi.fn(),
 }))
 
 const upload = (over: Partial<ChatUpload> = {}): ChatUpload => ({
@@ -515,10 +524,238 @@ describe('ChatPanel', () => {
     expect(table.findAll('td').map((t) => t.text())).toEqual(['payee', 'Rent', 'Lease'])
     expect(wrapper.find('[data-test="approval-description"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="approval-care"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="approval-approve-chat"]').exists()).toBe(false)
     await wrapper.find('[data-test="approval-approve"]').trigger('click')
     await flushPromises()
     expect(approveGrant).toHaveBeenCalledWith('g9')
     expect(wrapper.find('[data-test="approval-card"]').exists()).toBe(false)
+  })
+
+  it.each(['service', 'tool'] as const)(
+    'approves an MCP %s for this chat and exposes the manager',
+    async (scope) => {
+      vi.mocked(listSessions).mockResolvedValue([session({ tools_enabled: true })])
+      vi.mocked(listMessages).mockResolvedValue([])
+      vi.mocked(approveGrant).mockResolvedValue(undefined)
+      vi.mocked(getToolPolicies).mockResolvedValue({
+        enabled: true,
+        services: [],
+        builtins: [],
+        history: [],
+      })
+      const { wrapper, store } = await mountPanel()
+      await store.openChat(5)
+      await flushPromises()
+      store.pendingApprovals.push({
+        type: 'approval_request',
+        grantId: 'browser',
+        tool: 'external_mcp_browser_click',
+        description: 'Call browser_click on Laptop',
+        changes: { columns: ['Tool'], rows: [['browser_click']] },
+        safety_verdict: 'allow',
+        mcp_service: { id: 'laptop', name: 'Laptop' },
+        mcp_tool: 'browser_click',
+        mcp_session_id: 5,
+      })
+      await flushPromises()
+      expect(wrapper.get('[data-test="approval-approve"]').text()).toBe('Approve once')
+      const button =
+        scope === 'tool' ? 'approval-approve-tool' : 'approval-approve-chat'
+      await wrapper.get(`[data-test="${button}"]`).trigger('click')
+      await flushPromises()
+      expect(approveGrant).toHaveBeenCalledWith('browser', undefined, scope)
+      await wrapper.get('[aria-label="Tool approvals"]').trigger('click')
+      await flushPromises()
+      expect(getToolPolicies).toHaveBeenCalledWith(5)
+      expect(wrapper.text()).toContain('Tool approvals')
+    },
+  )
+
+  it('keeps a queued exact-call review and draft while managing tool policies', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session({ tools_enabled: true })])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(getToolPolicies).mockResolvedValue({
+      enabled: true,
+      builtins: [
+        { name: 'get_account', review: false },
+        { name: 'open_import', review: false, opens_import_preview: true },
+        { name: 'update_ledger_entry', review: true },
+      ],
+      history: [],
+      services: [
+        {
+          id: 'laptop',
+          name: 'Laptop',
+          revision: 'r1',
+          exceptions: 1,
+          enabled: true,
+          policy: {
+            tool: null,
+            mode: 'always',
+            direct: true,
+            inherited: false,
+            availability: 'unknown',
+            durable_allow: true,
+          },
+          tools: [
+            {
+              tool: 'browser_click',
+              mode: 'prompt',
+              direct: true,
+              inherited: false,
+              availability: 'unavailable',
+              durable_allow: false,
+            },
+            {
+              tool: 'browser_snapshot',
+              mode: 'always',
+              direct: false,
+              inherited: true,
+              availability: 'unknown',
+              durable_allow: false,
+            },
+          ],
+        },
+      ],
+    })
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    await wrapper.get('textarea').setValue('Keep this draft')
+    store.pendingApprovals.push({
+      type: 'approval_request',
+      grantId: 'pending',
+      tool: 'external_click',
+      description: 'Review browser click',
+      changes: { columns: ['Tool'], rows: [['browser_click']] },
+      safety_verdict: 'allow',
+      mcp_service: { id: 'laptop', name: 'Laptop' },
+      mcp_session_id: 5,
+    })
+    await wrapper.get('[aria-label="Tool approvals"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('1 exception')
+    expect(wrapper.text()).toContain('From service')
+    expect(wrapper.text()).toContain('Unavailable')
+    const builtins = wrapper.get('[aria-labelledby="builtin-tool-approvals-title"]')
+    expect(builtins.isVisible()).toBe(true)
+    const statusByTool = Object.fromEntries(
+      builtins
+        .findAll('dl > div')
+        .map((row) => [
+          row.get('dt').text(),
+          row.get('dd').text().replace(/\s+/g, ' '),
+        ]),
+    )
+    expect(statusByTool).toEqual({
+      get_account: 'No approval required',
+      open_import: 'No approval required · Import commit requires separate review',
+      update_ledger_entry: 'Prompt · Exact-change review',
+    })
+    expect(wrapper.get('[data-test="approval-list"]').attributes('style')).toContain(
+      'display: none',
+    )
+    await wrapper.get('button[aria-label="Tool approvals"]').trigger('click')
+    await flushPromises()
+    expect(
+      wrapper.get('[data-test="approval-list"]').attributes('style') ?? '',
+    ).not.toContain('display: none')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe(
+      'Keep this draft',
+    )
+    expect(store.pendingApprovals).toHaveLength(1)
+  })
+
+  it('keeps another chat’s draft out of the picker while a request is pending or fails', async () => {
+    const first = session({ tools_enabled: true })
+    const second = session({ id: 6, tools_enabled: true })
+    const fromFirst: PlaybookDraft = {
+      id: 'draft-a',
+      session_id: first.id,
+      source_turn_id: 3,
+      playbook_id: null,
+      base_revision: 0,
+      version: 1,
+      state: 'draft',
+      review_token: null,
+      expires_at: '2027-01-01T00:00:00Z',
+      evidence: { ready: true, status: 'Ready' },
+      body: {
+        title: 'First chat draft',
+        aliases: [],
+        scope: 'Monthly balance',
+        procedure: ['Read the balance'],
+        success_checks: ['Compare the total'],
+        pause_conditions: ['Pause for missing data'],
+        references: [],
+      },
+    }
+    let rejectPending!: (reason: Error) => void
+    const pending = new Promise<PlaybookDraft[]>((_resolve, reject) => {
+      rejectPending = reject
+    })
+    vi.mocked(listSessions).mockResolvedValue([first, second])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(listPlaybooks).mockResolvedValue([])
+    vi.mocked(listPlaybookDrafts).mockImplementation((chatId) =>
+      chatId === first.id ? Promise.resolve([fromFirst]) : pending,
+    )
+
+    const { wrapper, store } = await mountPanel()
+    await store.selectSession(first.id)
+    await wrapper.get('button[aria-label="Playbooks"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[aria-label="Chat playbooks"]').text()).toContain(
+      'First chat draft',
+    )
+
+    await store.selectSession(second.id)
+    await wrapper.get('button[aria-label="Playbooks"]').trigger('click')
+    const picker = wrapper.get('[aria-label="Chat playbooks"]')
+    expect(picker.text()).not.toContain('First chat draft')
+    rejectPending(new Error('Draft listing is unavailable'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('Draft listing is unavailable')
+    expect(picker.text()).not.toContain('First chat draft')
+    expect(store.playbookDraft).toBeNull()
+  })
+
+  it('requires one explicit file selection with its initiating chat and turn', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session({ tools_enabled: true })])
+    vi.mocked(listMessages).mockResolvedValue([])
+    vi.mocked(approveGrant).mockResolvedValue(undefined)
+    const { wrapper, store } = await mountPanel()
+    await store.openChat(5)
+    await flushPromises()
+    store.pendingApprovals.push({
+      type: 'approval_request',
+      grantId: 'capture',
+      tool: 'attach_mcp_resource',
+      approval_kind: 'attachment',
+      mcp_session_id: 5,
+      turn_id: 11,
+      description: 'Attach captured file',
+      changes: {
+        columns: ['Source', 'File', 'Size', 'Destination'],
+        rows: [
+          ['Laptop', 'statement.qfx', '1 KB', 'Chat 5'],
+          ['Laptop', 'notes.csv', '30 B', 'Chat 5'],
+        ],
+        selectionIds: ['statement-id', 'notes-id'],
+      },
+      safety_verdict: 'allow',
+    })
+    await flushPromises()
+    const action = wrapper.get('[data-test="approval-approve"]')
+    expect(action.text()).toBe('Attach and review')
+    expect(action.attributes('disabled')).toBeDefined()
+    await wrapper.get('[aria-label="Select notes.csv"]').setValue(true)
+    await action.trigger('click')
+    await flushPromises()
+    expect(approveGrant).toHaveBeenCalledWith('capture', ['notes-id'], undefined, {
+      chat_session_id: 5,
+      chat_turn_id: 11,
+    })
   })
 
   it('always exposes batch label names even when its table contains only payees', async () => {

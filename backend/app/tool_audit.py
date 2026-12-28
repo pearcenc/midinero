@@ -25,10 +25,12 @@ class ExactToolAuditCapability(AbstractCapability[ChatDataRuntime]):
         args: str | dict[str, Any],
     ) -> str | dict[str, Any]:
         from app.agent_tools import WRITE_TOOL_NAMES
+        from app.chat_mcp import TOOL_PREFIX
         from app.report_tools import REPORT_TOOL_NAMES
 
         del call
-        ctx.deps.audit.capture_raw_args(ctx.tool_call_id, args)
+        external = tool_def.name.startswith(TOOL_PREFIX)
+        ctx.deps.audit.capture_raw_args(ctx.tool_call_id, {} if external else args)
         submitted = ctx.deps.audit.consume_raw_args(ctx.tool_call_id, {})
         # Re-capture so the tool body can associate this durable row with the
         # same call while keeping the immutable raw mapping.
@@ -37,7 +39,7 @@ class ExactToolAuditCapability(AbstractCapability[ChatDataRuntime]):
             "report"
             if tool_def.name in REPORT_TOOL_NAMES
             else "write"
-            if tool_def.name in WRITE_TOOL_NAMES
+            if tool_def.name in WRITE_TOOL_NAMES or external
             else "read"
         )
         call_id = await ctx.deps.audit.record_start(
@@ -47,6 +49,17 @@ class ExactToolAuditCapability(AbstractCapability[ChatDataRuntime]):
             safety_verdict="pending" if kind == "write" else "allow",
         )
         ctx.deps.audit.capture_started_call(ctx.tool_call_id, call_id)
+        return args
+
+    async def before_tool_execute(
+        self,
+        ctx: RunContext[ChatDataRuntime],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
+        await ctx.deps.check_playbook()
         return args
 
     async def on_tool_validate_error(

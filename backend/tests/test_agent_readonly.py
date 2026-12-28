@@ -198,7 +198,7 @@ def test_read_only_persona_explains_the_limitation() -> None:
     )
     assert "This session is read-only" in read_only
     assert "remember something" in read_only
-    assert "memory storage and recall are unavailable" in admin
+    assert "approved playbooks supplied for this request" in admin
     assert "read-only" not in admin.replace("read-only analysis", "")
     assert read_only.startswith(admin)
 

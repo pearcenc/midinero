@@ -4,7 +4,7 @@ direction: down
 
 frontend: "frontend (Vue 3)" {
   view: "App.vue + ChatHistoryView.vue"
-  panel: "ChatPanel.vue\n(approval tables, controls, cited sources)"
+  panel: "ChatPanel.vue\n(tool approvals, file review, playbook draft, cited sources)"
   bubble: "ChatSubTurnBubble.vue\n(collapsed Working text / tool call, args, row counts)"
   store: "stores/chat.ts\n(subTurns, activity, web citations)"
   sse: "api/chat.ts\n(SSE reader)"
@@ -56,7 +56,7 @@ sbx: "app/sandbox.py — Sandbox interface" {
 }
 
 data: "SQLite — one file" {
-  app_db: "app session (SQLAlchemy)\nchat_sessions, chat_turns,\nchat_messages, chat_tool_calls,\napplication_settings\n(retained memories + memories_fts; no agent access)"
+  app_db: "app session (SQLAlchemy)\nchat_sessions, chat_turns,\nchat_messages, chat_tool_calls,\npolicies and events, playbook revisions and drafts"
   ro: "app/sql_query.py\nseparate read-only sqlite3 connection\n-> agent_reporting_* views + forecast relation"
 }
 
@@ -71,6 +71,21 @@ api.turns -> service.run
 service.run -> agent: "general tool build (session + role gates)"
 service.run -> service.truth: "final answer"
 agent -> tools: "register allowlisted subset"
+external_mcp: "app/chat_mcp.py — outbound MCP\nregistered URL and selected tools"
+agent -> external_mcp: "Admin chat with Data access"
+policies: "chat_policies.py\nresolve exact tool before service defaults"
+capture: "chat_capture.py\nlist and review a completed file, then read on the same session"
+playbooks: "playbook_recall.py + playbook_store.py\nscope active revision before planning"
+external_mcp -> policies: "check current policy before dispatch"
+policies -> data.app_db
+external_mcp -> gates.grant: "prompt for exact call"
+external_mcp -> capture: "enabled download handoff"
+capture -> gates.grant: "separate file decision"
+capture -> data.app_db: "ordinary attachment"
+api.turns -> playbooks
+playbooks -> data.app_db
+playbooks -> agent: "approved procedural context"
+external_mcp -> runtime: "audit + tool frames"
 mcp -> tools: "register and invoke directly"
 gates.grant -> mcp: "confirm via client elicitation"
 mcp -> reports.tools: "static review; no render feedback"

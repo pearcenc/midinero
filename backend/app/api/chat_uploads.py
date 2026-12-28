@@ -11,7 +11,6 @@ An upload changes no financial data, so a ReadOnly user may upload (read-safe).
 
 from __future__ import annotations
 
-import hashlib
 from typing import Annotated
 
 from fastapi import (
@@ -29,13 +28,8 @@ import app.repositories as repo
 import app.services as services
 from app import sandbox, settings_file
 from app.authz import read_safe
-from app.chat_uploads import (
-    SNIFF_BYTES,
-    clean_upload_name,
-    detect_importable,
-    sniff_media_type,
-    upload_path,
-)
+from app.chat_attachment_store import store_attachment
+from app.chat_uploads import upload_path
 from app.config import Settings, settings
 from app.db import get_session
 from app.models import ChatSession, ChatUpload
@@ -151,6 +145,7 @@ async def upload_files(
     All or nothing: when a file is refused, the ones stored before it in the
     same request are removed again.
     """
+    await (await session.connection()).exec_driver_sql("BEGIN IMMEDIATE")
     chat_session = await _chat(session, session_id)
     store = _store(chat_session)
     cap = settings.chat_upload_max_bytes
@@ -159,29 +154,27 @@ async def upload_files(
     try:
         for file in files:
             data = await file.read(cap + 1)
-            name = clean_upload_name(file.filename or "", taken)
-            await store.store_upload(name, data, max_file_bytes=cap)
-            taken.add(name)
-            head = data[:SNIFF_BYTES]
-            stored.append(
-                await repo.create_chat_upload(
-                    session,
-                    session_id=session_id,
-                    name=name,
-                    media_type=sniff_media_type(head, name),
-                    size_bytes=len(data),
-                    sha256=hashlib.sha256(data).hexdigest(),
-                    importable=detect_importable(head),
-                )
+            upload = await store_attachment(
+                session,
+                store,
+                session_id=session_id,
+                original_name=file.filename or "",
+                data=data,
+                max_file_bytes=cap,
+                taken=taken,
             )
-    except sandbox.UploadTooLargeError as exc:
+            stored.append(upload)
+            taken.add(upload.name)
+        await session.commit()
+    except BaseException as exc:
         for upload in stored:
             await store.remove_upload(upload.name)
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)
-        ) from exc
-    await session.commit()
+        if isinstance(exc, sandbox.UploadTooLargeError):
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)
+            ) from exc
+        raise
     for upload in stored:
         await session.refresh(upload)
     return await uploads_out(session, chat_session, stored)

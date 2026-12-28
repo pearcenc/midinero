@@ -9,10 +9,9 @@ financial-data tools).
 
 > **The security invariant is the point of this feature.** The agent is
 > **tool-free by default** — no model-invocable tools or capabilities (no
-> exec/shell/file reach). With **data access** (`tools_enabled`) it gains only
-> the **allowlisted, backend-owned data tools** from `app/agent_tools.py`
-> (reads + human-approved writes), enforced by the `no_forbidden_tools` build
-> guard.
+> exec/shell/file reach). **Data access** (`tools_enabled`) adds allowlisted
+> built-in data tools. Admin turns can also use individually selected tools from
+> registered MCP services, subject to one-call reviews and saved tool policies.
 >
 > **Web search is the provider's, and the model chooses it.** When a session
 > enables `search_enabled`, the data-capable agent is given the Codex provider's
@@ -92,6 +91,93 @@ response provides no independent proof of human interaction.
 See the [operator setup](../README.md#container-mcp-server-0480) and the
 [MCP form elicitation specification](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation).
 
+## External MCP services for chat
+
+Admins manage outbound connections in **Settings → Chat MCP**. Each service
+has a name, an HTTP or HTTPS endpoint, a transport (Streamable HTTP or legacy
+SSE), an enabled flag, and explicitly selected tool names. **Discover tools**
+checks the connection and lists compatible tools. Services start disabled and
+live in the app-wide `chat_mcp_services` setting. The midinero backend connects
+to the endpoint, which can be on a private network such as Tailscale.
+Registration accepts URL transports and relies on the deployment for network
+access control.
+
+An Admin turn with Data access uses one MCP session per available service.
+Pydantic AI receives only the selected tools, with names prefixed by the
+service ID to avoid collisions. An unavailable service contributes no tools.
+The composer’s **Tool approvals** manager shows registered services, selected
+tools and effective rules. It uses saved registration metadata and the last
+observed catalog, so it opens even when a service is offline. A service with no
+current catalog observation shows availability as unchecked. The manager lists
+built-in tools in their own section. Built-in reads show **No approval required**
+and built-in financial mutations show **Prompt** for exact-change review.
+Opening the import preview needs no approval. Import commit has its own review.
+
+An exact tool rule overrides the service default. At either level, a rule for
+the current chat overrides a durable rule. With neither rule, the tool prompts.
+A direct **Prompt** remains an exception under an allowed service. **Allow for
+session** survives reopening that conversation and removes any direct durable
+allow for that row. **Always allow** applies to new chats on the enrolled
+installation and database and clears the current chat’s direct override.
+**Use service default** removes both direct rules on a tool. Editing the parent
+preserves child rules, and the manager shows their count. Changes and structured
+history commit together. Standing allows cover later calls with different
+arguments.
+
+An MCP card shows the pending endpoint, original tool name, and arguments.
+**Approve once** accepts this call. Its **Allow for this chat** choices save a
+tool or service session rule and accept the pending call. The card links to the
+manager. Editing a policy in the manager leaves the pending call awaiting its
+own decision. The dispatcher checks the current Admin turn, Data access,
+registration revision and selected tool before calling the connected service,
+including after a pending decision. A policy change takes effect at the next
+dispatch check. External calls record the dispatched service ID, registration
+revision and original tool name. Automatic calls also record the applied policy
+ID, tool or service source and scope. External call arguments are kept out of
+durable audit rows.
+
+A service edit invalidates approval for the previous registration revision.
+Disabling Data access or archiving a chat clears its session rules and pending
+MCP reviews. The [database and installation binding](database.md#chat-tool-policies-and-captured-attachments)
+keeps a copied or restored file from inheriting authority. A lost tool reply
+ends the turn and tells the user to check the remote outcome before starting
+another turn.
+
+### Reviewed Playwright download handoff (#0482)
+
+Enable **Reviewed Playwright download handoff** on a compatible Streamable HTTP
+registration with `browser_capture_downloads` selected. The service owns the
+browser. A successful `browser_capture_downloads(tabIndex)` establishes a
+five-minute capture on the selected tab. After an export click or wait,
+midinero uses a bounded `resources/list` on that MCP session. The gateway
+publishes only completed downloads started on the captured tab during that
+window. The adapter accepts up to three opaque `playwright-download` resources.
+A path, generic resource URI, or link in browser text supplies no candidate.
+
+The card presents the originating service, cleaned filename, size if known and
+chat destination. **Attach and review** approves one candidate for the
+initiating chat and turn. The app checks the approval and capture again,
+fetches the resource with `resources/read` on the initiating session, and
+validates the 4 MiB gateway wire budget and the smaller of the 2 MiB capture
+limit and the upload limit. Advertised size and digest must agree with the
+decoded bytes when supplied. The local hash and content type are computed
+through the ordinary upload path. Retries of the same accepted grant and
+candidate return success for the original attachment. Decline, interruption,
+capture expiry or a stale registration leave an untransferred file behind.
+
+The app binds a successful transfer to the initiating user message. A
+recognized OFX/QFX attachment opens the existing Import preview in the active
+chat. The user still chooses whether to commit the reviewed financial change.
+Other files appear as ordinary attachments. The browser tool output is
+projected into bounded tab indices and supported control labels and references.
+Authentication and MFA markers pause the turn for the user to act in the
+dedicated browser. Page content, credentials, download bodies and MCP resource
+handles stay outside model results and durable chat activity.
+
+Other outbound MCP registrations can relay bounded text or structured results
+as untrusted model input. Register only services whose selected tools and
+outputs are suitable for the configured model under the PII boundary.
+
 ## Layering
 
 ```
@@ -102,6 +188,10 @@ ChatPanel.vue ── /api/chat/*  ──►  app/api/chat.py         (SSE stream
   ChatSubTurnBubble.vue              app/agent.py            (build_agent, guard, persona)
   ChatHistoryView.vue
 Native MCP client ── /mcp ────►  app/mcp_server.py       (container only)
+External MCP services ◄────────── app/chat_mcp.py         (outbound chat tools)
+                                     app/chat_policies.py    (standing rules and audit)
+                                     app/chat_capture.py     (reviewed file transfer)
+                                     app/playbook_recall.py  (scoped procedure lookup)
                                      app/agent_tools.py      (data tools)
                                      app/tool_safety.py      (pure safety gate)
                                      app/safety_judge.py     (optional LLM judge)
@@ -158,7 +248,7 @@ Native MCP client ── /mcp ────►  app/mcp_server.py       (containe
   liveness limits apply. Tagging also uses the general tool build (#0347).
   Data builds pin `model_settings={"parallel_tool_calls": False, "temperature": 0}`
   so tool sequencing and category decisions are deterministic. The build fails
-  closed (`no_forbidden_tools`) if any registered tool is outside
+  closed (`no_forbidden_tools`) if any built-in function tool is outside
   `DATA_TOOL_ALLOWLIST`, and returns `None` (→ 503) when the Codex profile
   supplies no usable provider, model or credential. `chat` is the only model
   route.
@@ -301,7 +391,12 @@ Native MCP client ── /mcp ────►  app/mcp_server.py       (containe
   tool suspended awaiting approval still has its `approval_request` delivered
   (no deadlock). The two grant endpoints
   (`POST /grants/{id}/approved` / `/denied`) resolve the in-process grant so the
-  stream resumes with a `tool_result`.
+  stream resumes with a `tool_result`. External MCP call frames include the
+  optional `mcp_service`, `mcp_tool` and `mcp_session_id` fields. Admin
+  `GET` and `PUT /sessions/{session_id}/tool-policies` read and change policies.
+  File reviews use `approval_kind: "attachment"` with opaque `selectionIds`
+  and the initiating turn. The approval body supplies one `selection_ids`
+  value plus `chat_session_id` and `chat_turn_id`.
   `set_labels_batch` approval frames additionally carry one opaque, grant-bound
   selection token per logical target row. All rows start selected; approval
   accepts a non-empty token list, resolves it against that pending grant, and
@@ -383,13 +478,15 @@ SDK retries or any time/request limit.
 
 Tools are **allowlisted only** — the model can call nothing else:
 
-- `DATA_TOOL_ALLOWLIST` (`app/agent_tools.py`) is the exact set the build
-  registers. `no_forbidden_tools(agent)` (`app/agent.py`) rejects any
+- `DATA_TOOL_ALLOWLIST` (`app/agent_tools.py`) defines the built-in tools.
+  External MCP uses individual tool selections.
+  `no_forbidden_tools(agent)` (`app/agent.py`) rejects any built-in
   allowlist-violating registration at build time and the build **fails closed**.
 - Every invocation is audited in `chat_tool_calls` (tool, args, kind read|write,
   safety verdict, human decision, `executed` flag). Reads are audited as
-  `kind='read'`, `executed=false`; `executed=true` is set **only** after an
-  approved write commits. Selective tag approvals also persist the backend-resolved
+  `kind='read'`, `executed=false`. Built-in writes set `executed=true` after
+  commit. External calls set it when the remote service reports success.
+  Selective tag approvals also persist the backend-resolved
   selected and deselected operations separately from the immutable model arguments.
 - `app/tool_safety.py::assess_write` enforces hard invariants before any
   approval: unknown tool → block; amount must be a positive `Decimal` within
@@ -422,8 +519,8 @@ tools gone, the agent plans only within what it can do, and the persona adds one
 instruction — say plainly that the session is read-only, then offer the read it
 *can* do.
 
-Because `_run_write` is the only emitter of an `approval_request`, and only
-write tools call it, **a ReadOnly turn raises no approval card of any kind** and
+Because ReadOnly turns receive neither built-in write tools nor external MCP
+tools, **a ReadOnly turn raises no approval card of any kind** and
 therefore never runs the mutation safety judge. The chat panel's approval card
 consequently carries no role gate. Memory tools are disabled for every role
 (#0346); their write implementation stays in the protected set.
@@ -634,7 +731,7 @@ The reporting payee normalizer lives in the pure `app/autolabel.py` module.
 The permanent data prompt contains only policy common to every data-capable
 turn: use authoritative application facts, define and reconcile scope, preserve
 exact decimal arithmetic, state uncertainty, choose the least capabilities,
-represent approvals truthfully, explain that agent memory is unavailable, enforce the
+represent approvals truthfully, treat supplied playbooks as task guidance, enforce the
 PII boundary, and answer concisely with safe HTML. The frontend also renders
 assistant Markdown tables, emphasis, lists and code (#0345), in stored
 replies and streaming updates. Markdown-generated HTML and explicit HTML fences
@@ -708,71 +805,74 @@ and emit a `tool_result` frame carrying `operation` and
 
 ## Agentic memories
 
-**Agent memory access is disabled (#0346).** Neither `remember` nor
-`search_memories` is registered or in `DATA_TOOL_ALLOWLIST` in any agent build,
-including writable and read-only turns. No automatic
-memory injection or alternate model-call path supplies stored memories. Shared
-model guidance explains that memory storage and recall are unavailable and
-forbids claiming a memory was saved, recalled, queued, or submitted for approval.
-Conversation history continues normally; it is separate from the memory store.
-If memory returns, a memory never records PII taken from an upload: the upload
-exception (#0412, § *LLM input privacy boundary*) covers the chat LLM only.
+### Procedural playbooks (#0485)
 
-The ledger holds durable financial history, so re-enabling the tools needs an
-issue that shows value the ledger and conversation history cannot provide.
+**Settings → Playbooks** lists approved procedures in the open database.
+Admins can create, compare, publish and archive revisions. Each playbook has
+a stable ID and one current revision. Republishing an earlier procedure
+creates a fresh revision. The server checks the base revision and archive
+state before publishing. The UI shows the source chat when available, and the
+revision, turn and time of an explicitly verified outcome.
 
-The implementations below are kept and tested, with their rows, schema,
-safety/approval mechanics, and FTS5 index/triggers. They are not reachable by
-the model:
+A playbook contains a title, aliases, scope, bounded text steps, success
+checks, conditions to pause and typed references. An account reference
+identifies an application record and its creation generation. An external
+tool reference identifies the service, its reviewed registration revision
+and its original MCP tool name. The app resolves references at use time.
+Write validation limits the allowed fields and content to 3,600 UTF-8 bytes
+and rejects common forms of private or executable material. The human review
+checks the exact text for private data, prior arguments, transient state and
+approval decisions. The automatic drafting path derives suggestions from
+successful tool identities and safe status metadata. It uses the MCP registration
+recorded by the source call. Missing evidence or a changed registration requires
+a fresh source run. Suggested export steps require both a successful capture and
+a reviewed attachment from that registration. The drafting path excludes raw
+tool results, page text, conversation text, attachment contents and model
+outputs.
 
-- **Storage & search** — a `memories` table holds `content`, `kind` (`fact` |
-  `preference` | `goal`), `importance` (0–5), `origin_session_id` (nullable,
-  `ON DELETE SET NULL`), and `archived` (soft delete). Recall is
-  SQLite FTS5 full-text search (#0327): `memories_fts` indexes `content` with the
-  porter stemmer, triggers keep it in step with every write, and
-  `repo.search_memories` ranks the unarchived matches by `bm25` (see
-  [`database.md` § *The memory search index*](database.md#the-memory-search-index)).
-  `top_k` is bounded at `MEMORY_SEARCH_MAX_TOP_K` (10).
-- **No network, no provider.** Saving and searching a memory are local database
-  operations with no embedding provider, credential, or network call, and no
-  stored vector that a changed embedding model could invalidate. Stored
-  memories are not read into model requests.
-- **`remember` (write)** — pre-validates content/kind/importance (pure helpers in
-  `app/memory.py`), passes the `tool_safety` gate, then flows through the normal
-  write path: `approval_request` → only on approval is the content persisted.
-  A denied/timed-out `remember` writes nothing.
-- **Durable memory is not a scratchpad.** Two further pure predicates in
-  `app/memory.py` refuse a `remember` *before it can reach an approval card*:
-  `is_transient_memory(content)` rejects task/scratchpad state (unresolved work,
-  pending items, "this turn", "next step", awaiting approval, clarifications,
-  candidate transactions), and `explicitly_requested_memory(user_text)` gates the
-  rest on the user actually having asked to persist something. The turn's own
-  working state belongs in the activity trail, not in
-  `memories`. A denied `remember` the user never asked for is treated as an
-  **optional side effect**, so it does not end the turn (see
-  [*Write approval and refusal*](#write-approval-and-refusal)).
-- **`search_memories` (read)** — matches any word of the query, after stemming,
-  and returns the top-k memories (≤ 10) delimited and framed as **data, not
-  instructions**. Each hit carries a `relevance` (the
-  negated `bm25` score; higher is better). The query is tokenised and quoted, so
-  FTS5 syntax in it cannot raise or change the search, and a query with nothing
-  to match returns an empty result. Audited as `kind='read'`, `executed=false`,
-  no approval.
+An Admin turn with Data access looks up a procedure **before the first
+model request**. The composer can select an exact playbook ID. The lookup
+otherwise uses scoped titles and aliases, then conservative matching with
+the local FTS5 index. It considers at most 100 active procedures and injects
+one validated revision with a maximum JSON payload of 4,200 bytes. It pauses
+when candidates are ambiguous or required accounts, services or tools are
+unavailable. No match uses ordinary chat. The app adds a
+`playbook_recalled` activity entry with the title, revision, scope and match
+reason. A running turn keeps its selected revision and checks for changes
+before a further tool step and before a reviewed write or attachment
+transfer. Procedure content is guidance. Current roles, policies, transfer
+consent and exact financial reviews determine authority.
+
+### Reviewed learning and verification (#0489)
+
+Use **Draft from latest task** or a direct chat request such as “Save how you
+did that.” The backend proposes editable content using safe evidence from
+the source turn. The chat’s playbook menu can target a specific playbook for
+a repair. An incomplete or failed source task shows an unresolved check and
+cannot publish. The user confirms the source outcome and asks to review
+the exact draft. The server assigns a new version and review token, scoped to
+the database file, source chat, source turn and base revision. The user then
+accepts that version once. Stale tokens and conflicting revisions fail.
+Discarding or letting a 30-minute draft expire leaves the approved playbook
+untouched. The **Verify playbook outcome** action records successful use of
+the recalled revision after user confirmation and a server check of the
+completed turn’s outcomes.
+
+The Settings API lives under `/api/settings/playbooks`. Chat drafts and their
+review and accept actions live under the chat’s `/playbook-drafts` route.
+`playbook_draft` delivers an editable proposal after an explicit chat request.
+A model tool call has no path to create or publish a playbook.
 
 ### The memory store has a read API (#0203)
 
-The Settings page has no Memories tab. The stored memories are
-available through the read API, with content, kind, importance, creation time,
-and origin conversation metadata where the session still exists (the FK is
-`ON DELETE SET NULL`).
-
-`GET /api/settings/memories` serves it: newest first, **archived memories
-excluded** (they are already soft-deleted), bounded and paged rather than
-loading an unbounded store in one request. The endpoint is read-safe and available to both roles, consistent with
-a ReadOnly viewer being able to inspect and analyze everything.
-
-**Curation is not offered.** There is no route to add, edit, archive, or delete
-a memory — a test asserts the absence.
+Legacy fact, preference and goal rows remain available through the read-safe
+`GET /api/settings/memories` endpoint. It returns a bounded page with optional
+origin metadata and excludes archived rows by default. The retained
+`remember` and `search_memories` implementations and their index remain
+separate from playbooks. No agent build registers the legacy memory tools or
+automatically supplies those rows to the model. The chat-upload privacy
+exception applies to the configured model only. Playbooks never receive PII
+from attachments.
 
 ### Budget read (#0366)
 

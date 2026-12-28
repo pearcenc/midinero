@@ -947,6 +947,39 @@ class ChatSession(Base):
     )
 
 
+class ChatToolPolicy(Base):
+    """One reviewed external tool rule. Zero chat scope denotes a durable rule."""
+
+    __tablename__ = "chat_tool_policies"
+    __table_args__ = (
+        UniqueConstraint("binding", "service_id", "revision", "tool", "chat_scope"),
+        CheckConstraint("mode IN ('prompt', 'session', 'always')"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    binding: Mapped[str] = mapped_column(Text)
+    service_id: Mapped[str] = mapped_column(Text)
+    revision: Mapped[str] = mapped_column(Text)
+    tool: Mapped[str] = mapped_column(Text)
+    chat_scope: Mapped[int] = mapped_column(Integer, index=True)
+    mode: Mapped[str] = mapped_column(Text)
+
+
+class ChatToolPolicyEvent(Base):
+    """Policy changes are independent of model-facing chat history."""
+
+    __tablename__ = "chat_tool_policy_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"), index=True
+    )
+    change: Mapped[dict[str, object]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class ChatTurn(Base):
     """Durable ownership and terminal state for one accepted user turn."""
 
@@ -1043,6 +1076,7 @@ class ChatUpload(Base):
     message_id: Mapped[int | None] = mapped_column(
         ForeignKey("chat_messages.id", ondelete="SET NULL"), nullable=True
     )
+    capture_receipt: Mapped[str | None] = mapped_column(Text, unique=True, index=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     media_type: Mapped[str] = mapped_column(Text, nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -1124,14 +1158,77 @@ class ChatToolCall(Base):
 MEMORY_FTS_TABLE = "memories_fts"
 
 
-def is_memory_fts_table(name: str | None) -> bool:
-    """Whether *name* is the FTS5 table or one of the shadow tables it owns.
+PLAYBOOK_FTS_TABLE = "playbooks_fts"
 
-    Neither is in ``Base.metadata``, so a schema comparison skips them.
-    """
-    return name is not None and (
-        name == MEMORY_FTS_TABLE or name.startswith(f"{MEMORY_FTS_TABLE}_")
+
+def is_app_fts_table(name: str | None) -> bool:
+    """Whether this migration-owned table is an FTS index or its shadow table."""
+    return name is not None and any(
+        name == table or name.startswith(table + "_")
+        for table in (MEMORY_FTS_TABLE, PLAYBOOK_FTS_TABLE)
     )
+
+
+class Playbook(Base):
+    """One stable procedure with a current revision and verification provenance."""
+
+    __tablename__ = "playbooks"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    revision: Mapped[int] = mapped_column(Integer)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_verified_revision: Mapped[int | None] = mapped_column(Integer)
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_verified_turn_id: Mapped[int | None] = mapped_column(
+        ForeignKey("chat_turns.id", ondelete="SET NULL")
+    )
+
+
+class PlaybookRevision(Base):
+    """An immutable approved revision. Origin is optional provenance."""
+
+    __tablename__ = "playbook_revisions"
+
+    playbook_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("playbooks.id", ondelete="CASCADE"), primary_key=True
+    )
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    body: Mapped[dict[str, object]] = mapped_column(JSON)
+    source_session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("chat_sessions.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow
+    )
+
+
+class PlaybookDraft(Base):
+    """A chat-scoped proposal. Its review token covers one exact draft version."""
+
+    __tablename__ = "playbook_drafts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"), index=True
+    )
+    source_turn_id: Mapped[int] = mapped_column(
+        ForeignKey("chat_turns.id", ondelete="CASCADE")
+    )
+    playbook_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("playbooks.id", ondelete="CASCADE")
+    )
+    base_revision: Mapped[int] = mapped_column(Integer)
+    version: Mapped[int] = mapped_column(Integer)
+    body: Mapped[dict[str, object]] = mapped_column(JSON)
+    evidence: Mapped[dict[str, object]] = mapped_column(JSON)
+    state: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    review_token: Mapped[str | None] = mapped_column(Text)
+    review_binding: Mapped[str | None] = mapped_column(Text)
+    saved_playbook_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("playbooks.id", ondelete="SET NULL")
+    )
+    saved_revision: Mapped[int | None] = mapped_column(Integer)
 
 
 class Memory(Base):

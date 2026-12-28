@@ -1,6 +1,6 @@
 /** Copy a Windows bundle to a temporary directory and drive the copy. */
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,6 +72,16 @@ try {
       },
     },
   );
+} catch (error) {
+  const backendLog = join(appDir, "logs", "backend.log");
+  if (existsSync(backendLog)) {
+    const shutdownLog = readFileSync(backendLog, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => /shut(ting)?\s?down|waiting for .* to (close|complete)|finished server process/i.test(line))
+      .slice(-30);
+    if (shutdownLog.length) console.error(shutdownLog.join("\n"));
+  }
+  throw error;
 } finally {
   rmSync(workspace, { recursive: true, force: true });
 }
