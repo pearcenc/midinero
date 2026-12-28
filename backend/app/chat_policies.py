@@ -1,11 +1,11 @@
-"""Resolve current external-tool policy and journal user changes (#0486)."""
+"""Resolve current tool policy and journal user changes (#0486)."""
 
 from __future__ import annotations
 
 import json
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 from uuid import uuid4
 
 from sqlalchemy import delete, select
@@ -14,15 +14,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import repositories as repo
 from app import settings_file
+from app.chat_grant import McpApprovalScope
 from app.config import Settings
 from app.models import ChatToolPolicy, ChatToolPolicyEvent, ChatTurn, ChatTurnStatus
-
-if TYPE_CHECKING:
-    from app.chat_grant import McpApprovalScope
 
 PolicyMode = Literal["prompt", "session", "always"]
 PolicyChange = Literal["prompt", "session", "always", "inherit"]
 Rules = dict[tuple[str, str, str, int], ChatToolPolicy]
+
+
+BUILTIN_SERVICE = "builtin"
+BUILTIN_REVISION = "1"
+
+
+def builtin_scope(chat_id: int, tool: str) -> McpApprovalScope:
+    return McpApprovalScope(chat_id, BUILTIN_SERVICE, BUILTIN_REVISION, tool)
+
+
+async def builtin_rule(
+    session: AsyncSession, config: Settings, chat_id: int, tool: str
+) -> ChatToolPolicy | None:
+    owner = binding(config)
+    return direct(
+        await load_rules(session, owner, chat_id), builtin_scope(chat_id, tool)
+    )
 
 
 def binding(config: Settings, *, enroll: bool = False) -> str | None:

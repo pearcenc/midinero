@@ -77,6 +77,7 @@ policies: "chat_policies.py\nresolve exact tool before service defaults"
 attachments: "chat_mcp_attachments.py\nreview a file offered by a tool and read it on the same session"
 playbooks: "playbook_recall.py + playbook_store.py\nscope active revision before planning"
 external_mcp -> policies: "check current policy before dispatch"
+tools -> policies: "apply current built-in tool policy"
 policies -> data.app_db
 external_mcp -> gates.grant: "prompt for exact call"
 external_mcp -> attachments: "enabled file handoff"

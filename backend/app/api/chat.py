@@ -28,7 +28,7 @@ import re
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from typing import Annotated, cast
+from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
@@ -780,7 +780,7 @@ async def cancel_turn(
 class ToolPolicyInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    service_id: chat_mcp.ServiceId
+    service_id: chat_mcp.ServiceId | Literal["builtin"]
     revision: str
     tool: chat_mcp.ToolName | None = None
     mode: chat_policies.PolicyChange
@@ -788,8 +788,7 @@ class ToolPolicyInput(BaseModel):
 
 @router.get("/sessions/{session_id}/tool-policies")
 async def tool_policies(session_id: int, session: SessionDep) -> dict[str, object]:
-    from app.agent_tools import PROTECTED_WRITE_TOOL_NAMES, register_data_tools
-    from app.tool_runtime import ChatDataRuntime
+    from app.agent_tools import PROTECTED_WRITE_TOOL_NAMES
 
     chat = await repo.get_chat_session(session, session_id)
     if chat is None:
@@ -801,6 +800,42 @@ async def tool_policies(session_id: int, session: SessionDep) -> dict[str, objec
         _service_policy_rows(service, rules, session_id, chat.tools_enabled)
         for service in chat_mcp.registrations()
     ]
+    builtins = []
+    for name in sorted(await _registered_builtin_tools(session)):
+        scope = chat_policies.builtin_scope(session_id, name)
+        rule = chat_policies.direct(rules, scope)
+        durable = rules.get((scope.service_id, scope.revision, name, 0))
+        review = name in PROTECTED_WRITE_TOOL_NAMES
+        builtins.append(
+            {
+                "name": name,
+                "review": review,
+                "opens_import_preview": name == "open_import",
+                "policy": {
+                    "tool": name,
+                    "mode": rule.mode if rule else "prompt" if review else "always",
+                    "direct": rule is not None,
+                    "inherited": False,
+                    "availability": "available"
+                    if chat.tools_enabled
+                    else "unavailable",
+                    "durable_allow": durable is not None and durable.mode == "always",
+                },
+            }
+        )
+    return {
+        "enabled": chat.tools_enabled,
+        "services": services,
+        "builtins": builtins,
+        "builtin_revision": chat_policies.BUILTIN_REVISION,
+        "history": await chat_policies.history(session, session_id),
+    }
+
+
+async def _registered_builtin_tools(session: AsyncSession) -> set[str]:
+    from app.agent_tools import register_data_tools
+    from app.tool_runtime import ChatDataRuntime
+
     builtin = FunctionToolset[ChatDataRuntime]()
     stored = await repo.get_application_settings(session)
     register_data_tools(
@@ -811,19 +846,7 @@ async def tool_policies(session_id: int, session: SessionDep) -> dict[str, objec
         query_financial_data_enabled=stored.query_financial_data_enabled,
         image_input_enabled=True,
     )
-    return {
-        "enabled": chat.tools_enabled,
-        "services": services,
-        "builtins": [
-            {
-                "name": name,
-                "review": name in PROTECTED_WRITE_TOOL_NAMES,
-                "opens_import_preview": name == "open_import",
-            }
-            for name in sorted(builtin.tools)
-        ],
-        "history": await chat_policies.history(session, session_id),
-    }
+    return set(builtin.tools)
 
 
 def _service_policy_rows(
@@ -890,7 +913,15 @@ async def _update_tool_policy(
         session, scope.session_id, turn_id
     ):
         raise HTTPException(409, "This chat turn is no longer eligible")
-    if chat_mcp.current(scope) is None:
+    if scope.service_id == chat_policies.BUILTIN_SERVICE:
+        if (
+            scope.revision != chat_policies.BUILTIN_REVISION
+            or scope.tool not in await _registered_builtin_tools(session)
+        ):
+            raise HTTPException(409, "The built-in tool changed or is unavailable")
+        if mode == "inherit":
+            raise HTTPException(422, "Built-in tools use individual policies")
+    elif chat_mcp.current(scope) is None:
         raise HTTPException(409, "The MCP registration changed or is disabled")
     owner = chat_policies.binding(settings, enroll=True)
     if owner is None:

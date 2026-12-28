@@ -948,7 +948,7 @@ class ChatSession(Base):
 
 
 class ChatToolPolicy(Base):
-    """One reviewed external tool rule. Zero chat scope denotes a durable rule."""
+    """One reviewed tool rule. Zero chat scope denotes a durable rule."""
 
     __tablename__ = "chat_tool_policies"
     __table_args__ = (

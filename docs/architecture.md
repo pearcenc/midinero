@@ -438,7 +438,7 @@ other built-in function registration. Domain
 tools **reuse `app/services` and `app/schemas`** and never re-implement
 money/sign/transfer logic. Application domain tools remain authoritative for
 balances, forecasts, and mutations, and every financial write still passes the
-pure safety gate and human approval.
+pure safety gate and the user’s standing tool policy or per-call approval.
 
 Financial-query availability is decided by the session's **Data access** toggle
 and the durable `query_financial_data_enabled` application setting (default

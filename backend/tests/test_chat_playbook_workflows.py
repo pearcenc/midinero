@@ -32,6 +32,7 @@ from app.config import settings
 from app.db import SessionFactory, configure_sqlite_engine
 from app.main import app
 from app.models import PlaybookDraft
+from app.tool_runtime import ChatDataRuntime
 
 SYNTHETIC_PRIVATE = "capture-fixture@example.invalid"
 QFX = (
@@ -315,6 +316,19 @@ class ScriptedModel:
                     if "was attached" in str(returns[-1].content)
                     else "No verified file was attached. Check the download."
                 )
+        elif prompt.startswith("Create fixture label "):
+            if not returns:
+                name, args = (
+                    "create_label",
+                    {"name": prompt.removeprefix("Create fixture label ")},
+                )
+            else:
+                reply = "Label creation finished."
+        elif prompt == "List fixture labels":
+            if not returns:
+                name = "list_labels"
+            else:
+                reply = "Labels listed."
         elif prompt == "Export the fixture report":
             if not returns:
                 name = next(item for item in names if item.endswith("_export_report"))
@@ -979,6 +993,71 @@ async def test_resource_handoff_from_a_non_browser_tool(
         assert all(uri not in repr(model.requests) for uri in service.private_uris)
 
 
+async def test_builtin_tool_policies_apply_to_live_chat_calls(fixtures, monkeypatch):
+    client, _, _, _ = fixtures
+    chat = await new_chat(client)
+    other = await new_chat(client)
+
+    async def set_mode(chat_id, tool, mode):
+        response = await client.put(
+            f"/api/chat/sessions/{chat_id}/tool-policies",
+            json={"service_id": "builtin", "revision": "1", "tool": tool, "mode": mode},
+        )
+        assert response.status_code == 204, response.text
+
+    default = await stream(client, chat, "Create fixture label default")
+    assert approved_calls(default) == ["create_label"]
+
+    await set_mode(chat, "create_label", "session")
+    chat_api._APPROVALS = PendingApprovalBroker()
+    session = await stream(client, chat, "Create fixture label scoped")
+    assert not approved_calls(session)
+    assert event(session, "tool_result")["policy"]["scope"] == "session"
+    assert approved_calls(
+        await stream(client, other, "Create fixture label other")
+    ) == ["create_label"]
+
+    await set_mode(chat, "create_label", "always")
+    fresh = await new_chat(client)
+    durable = await stream(client, fresh, "Create fixture label durable")
+    assert not approved_calls(durable)
+    assert event(durable, "tool_result")["policy"]["scope"] == "durable"
+    assert event(durable, "tool_result")["ok"]
+
+    await set_mode(fresh, "create_label", "prompt")
+    assert approved_calls(
+        await stream(client, chat, "Create fixture label revoked")
+    ) == ["create_label"]
+
+    assert not approved_calls(await stream(client, chat, "List fixture labels"))
+    await set_mode(chat, "list_labels", "prompt")
+    assert approved_calls(await stream(client, other, "List fixture labels")) == [
+        "list_labels"
+    ]
+    await set_mode(chat, "list_labels", "session")
+    assert not approved_calls(await stream(client, chat, "List fixture labels"))
+    assert approved_calls(await stream(client, other, "List fixture labels")) == [
+        "list_labels"
+    ]
+
+    await set_mode(chat, "create_label", "always")
+    emit = ChatDataRuntime.emit
+
+    async def revoke_on_dispatch(self, frame):
+        if (
+            frame.get("status") == "policy_approved"
+            and frame.get("tool") == "create_label"
+        ):
+            await set_mode(chat, "create_label", "prompt")
+        await emit(self, frame)
+
+    monkeypatch.setattr(ChatDataRuntime, "emit", revoke_on_dispatch)
+    revoked = await stream(client, chat, "Create fixture label revoked in flight")
+    assert event(revoked, "error")["error_code"] == "builtin_policy_changed"
+    labels = (await client.get("/api/labels")).json()
+    assert all(label["name"] != "revoked in flight" for label in labels)
+
+
 def registration_body(service, **updates):
     return {
         key: value
@@ -998,11 +1077,8 @@ async def test_durable_policy_scopes_and_file_binding(fixtures, tmp_path, monkey
     builtins = {
         item["name"]: item for item in (await client.get(original)).json()["builtins"]
     }
-    assert builtins["open_import"] == {
-        "name": "open_import",
-        "review": False,
-        "opens_import_preview": True,
-    }
+    assert builtins["open_import"]["opens_import_preview"]
+    assert builtins["open_import"]["policy"]["mode"] == "always"
     assert builtins["update_ledger_entry"]["review"]
     assert not builtins["get_account"]["review"]
 

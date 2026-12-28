@@ -12,7 +12,7 @@ When a session opts into **data access** (``tools_enabled``), the same model is
 given the allowlisted data tools from :mod:`app.agent_tools` (reads + gated
 writes, plus hosted search when it is enabled). Admin turns can also use
 explicitly selected external MCP tools, with one-call or per-chat approval.
-Financial-record writes are safety-gated and human-approved.
+Financial-record writes are safety-gated and follow user approval policies.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ CHAT_SYSTEM_PROMPT_DATA = (
     "ids are missing; never guess ids, use placeholders, or infer a label from its "
     "position in a list. A new explicit narrower request after denial authorizes "
     "resolving and proposing that subset with the same intended label. "
-    "Every financial-record write is proposed for explicit human approval before execution. Make "
+    "Financial-record writes follow the user's tool approval policies. Make "
     "the target and before/after effect specific; after denial or timeout, state "
     "that no change occurred. Claim completion only from a successful verified "
     "tool result. "

@@ -108,13 +108,14 @@ service ID to avoid collisions. An unavailable service contributes no tools.
 The composer’s **Tool approvals** manager shows registered services, selected
 tools and effective rules. It uses saved registration metadata and the last
 observed catalog, so it opens even when a service is offline. A service with no
-current catalog observation shows availability as unchecked. The manager lists
-built-in tools in their own section. Built-in reads show **No approval required**
-and built-in financial mutations show **Prompt** for exact-change review.
-Opening the import preview needs no approval. Import commit has its own review.
+current catalog observation shows availability as unchecked. The manager offers
+**Prompt**, **Allow for session**, and **Always allow** for each built-in tool
+in Admin chats as well. Built-in financial writes default to **Prompt**.
+Other built-in calls default to **Always allow**. Choosing **Prompt** for one
+of those tools asks before the call. Import commit has its own review.
 
 An exact tool rule overrides the service default. At either level, a rule for
-the current chat overrides a durable rule. With neither rule, the tool prompts.
+the current chat overrides a durable rule. MCP tools default to **Prompt**.
 A direct **Prompt** remains an exception under an allowed service. **Allow for
 session** survives reopening that conversation and removes any direct durable
 allow for that row. **Always allow** applies to new chats on the enrolled
@@ -135,6 +136,12 @@ dispatch check. External calls record the dispatched service ID, registration
 revision and original tool name. Automatic calls also record the applied policy
 ID, tool or service source and scope. External call arguments are kept out of
 durable audit rows.
+
+A built-in write under a standing allow still runs the safety gate, argument
+validation and any configured safety judge. The write transaction checks the
+current rule and Data access and records the applied policy in its audit.
+An allowed batch applies all proposed rows. Prompted batches retain their
+per-row selection. These rules apply to the app's Admin chat tool calls.
 
 A service edit invalidates approval for the previous registration revision.
 Disabling Data access or archiving a chat clears its session rules and pending
@@ -321,7 +328,7 @@ External MCP services ◄────────── app/chat_mcp.py         
     the activity trail. The image goes back to the model as binary content in
     the tool result, so it enters the context only when the agent asks.
 
-  Reads are autonomous, bounded, and **never include account identifiers**.
+  Reads are bounded, run automatically by default, and **never include account identifiers**.
   Hosted web search runs at the configured model provider; sandbox tools make
   bounded calls to the active sandbox backend. `query_financial_data` opens a separate read-only
   SQLite connection to the same application file, restricted by the reporting
@@ -329,9 +336,9 @@ External MCP services ◄────────── app/chat_mcp.py         
   [Read-only SQL analysis](#read-only-sql-analysis-feature-0114)).
   Writes are gated: the pure `app/tool_safety.py` gate runs first (100%
   unit-tested), an optional isolated safety judge (`app/safety_judge.py`,
-  structured proposal only) runs second, then an `approval_request` is delivered
-  and the write executes **only on explicit approval**. A web search has no
-  approval and no judge (it is a read).
+  structured proposal only) runs second. The write then uses a standing allow
+  or waits for approval through an `approval_request`. Hosted web search runs
+  under the session's search toggle.
 - **Authoritative financial semantics** — account balances, signed amounts,
   transfer pairing, recurring projections, forecasts, and aggregates returned
   by domain tools are the application source of truth. Sandbox code may
@@ -1357,8 +1364,8 @@ with a message.
   chat and sends an `open_import` frame (`session_id`, `upload_id`, `name`);
   the app follows it to the same `/import?session=…&upload=…` page the chip
   opens. It commits nothing: the user still chooses the account and presses
-  Import. It is audited as a read, needs no approval, and is left out of the
-  ReadOnly build, whose prompt says importing is unavailable. No chat tool can
+  Import. It is audited as a read, runs automatically by default, and is left
+  out of the ReadOnly build, whose prompt says importing is unavailable. No chat tool can
   commit an import: nothing in `app/agent_tools.py` calls `commit_import` or
   the import API.
 - **`read_file` previews an upload** as it does a published input: the first
@@ -1390,9 +1397,9 @@ than formed wholesale:
    behind an authorizer, over curated views (#0304) — neither can send anything
    outward. Writes are wholly separate from
    all three.
-2. **Writes require the pure safety gate + human approval** — a deterministic
-   gate plus an explicit Approve/Deny card; nothing writes without approval, and
-   a search never carries a write.
+2. **Writes require the pure safety gate and user authorization.** An Admin
+   grants authorization through a standing tool policy or an Approve/Deny card.
+   Hosted search is a read.
 3. **The safety judge sees only a structured proposal** — tool + validated args
    + redacted description, never raw chat or search text, so untrusted search
    content cannot steer its verdict. Search itself has no judge (it is a read).
@@ -1404,9 +1411,8 @@ the file, nothing from it runs outside the sandbox, and inside the sandbox it
 reaches only the chat's workspace. Web search **stays on** in a chat with
 uploads. The accepted risk is that text in a file steers the agent into a
 search query carrying data from the session; the query rule below still
-forbids PII in it. This is accepted on purpose, not overlooked. Writes stay behind the
-pure safety gate and human approval, so a file's text cannot change financial
-data by itself.
+forbids PII in it. Writes still require the pure safety gate and user
+authorization through the current tool policy or an approval card.
 
 ### Outbound search privacy boundary
 
@@ -1462,7 +1468,7 @@ server redacts an upload: the exception rests on model guidance and the audited
 Reports have reviewed SQLite storage and a read-only frame route (#0369).
 Data-capable agents register `report_write`, `report_read`, `report_edit` and
 `report_check` (#0370). These tools are available in Admin and ReadOnly builds;
-a report artifact does not mutate financial records and needs no approval.
+report tools run automatically by default and write only report artifacts.
 Tool-free builds register none of them. Calls use the exact pre-validation
 audit, with `kind="report"`, and activity frames show byte counts rather than
 HTML or edit source. The report service checks active session ownership and
