@@ -330,7 +330,8 @@ or manual interaction.
   recall, scope and access gates, and stale or expired draft decisions.
 
 The separate policy and curation assertions cover registration scope, tool
-exceptions, dispatch rechecks, a lost reply after a click, draft provenance
+exceptions, dispatch rechecks, same-turn recovery from a reported stale
+reference, stopping after a lost reply, authentication pauses, draft provenance
 when a service changes, restart and database-binding behavior,
 archive/republish concurrency, and stale references. These tests run under
 `make backend-test` alongside the browser, frontend and documentation gates.

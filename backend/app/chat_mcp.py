@@ -17,7 +17,13 @@ import httpx
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import PaginatedRequestParams, ResourceLink, TextContent, Tool
+from mcp.types import (
+    CallToolResult,
+    PaginatedRequestParams,
+    ResourceLink,
+    TextContent,
+    Tool,
+)
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -48,6 +54,44 @@ ServiceId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{12}$")]
 _ARGUMENTS = SchemaValidator(
     core_schema.dict_schema(core_schema.str_schema(), core_schema.any_schema())
 )
+
+
+# Only fixed descriptions leave the raw error classifier.
+_TOOL_FAILURES = {
+    "stale_reference": (
+        r"\bstale (?:control|reference|element)\b|"
+        r"\bref(?:erence)?\b[^\n]{0,96}\bnot found\b|"
+        r"\belement (?:is|was) (?:detached|not attached)\b",
+        "The target reference is stale or the target is no longer present.",
+    ),
+    "invalid_option": (
+        r"\bdid not find (?:some |the selected )?options?\b|"
+        r"\b(?:invalid|unknown|unavailable) option\b|"
+        r"\boption\b[^\n]{0,80}\b(?:not found|not available)\b",
+        "The requested option is unavailable.",
+    ),
+    "invalid_arguments": (
+        r"\binvalid (?:arguments?|parameters?|params|input)\b|"
+        r"\belement is not (?:an?|the)\b",
+        "The arguments or target do not match what the tool accepts.",
+    ),
+    "timeout": (
+        r"\btimeout(?:error)?\b|\btimed out\b",
+        "The service timed out while performing the action.",
+    ),
+}
+
+
+def _tool_failure(result: CallToolResult, category: object) -> tuple[str, str]:
+    if isinstance(category, str) and category in _TOOL_FAILURES:
+        return f"external_mcp_{category}", _TOOL_FAILURES[category][1]
+    for code, (pattern, message) in _TOOL_FAILURES.items():
+        if any(
+            isinstance(part, TextContent) and re.search(pattern, part.text[:2048], re.I)
+            for part in result.content[:4]
+        ):
+            return f"external_mcp_{code}", message
+    return "external_mcp_step_failed", "The MCP server reported a tool error."
 
 
 class ServiceInput(BaseModel):
@@ -432,53 +476,68 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                         read_timeout_seconds=timedelta(seconds=45),
                     )
             except Exception as exc:  # noqa: BLE001
-                error_code = "external_mcp_outcome_unknown"
+                unknown_code = "external_mcp_outcome_unknown"
                 await runtime.audit.record_decision(
                     call_id,
                     human_decision=audit_decision,
                     approval_selection=audit_selection,
                     executed=False,
                     terminal_status="failed",
-                    error_code=error_code,
+                    error_code=unknown_code,
                 )
-                error = (
+                detail = (
                     "The MCP call did not return a result. Its effect is unknown. "
                     "Check the service for the outcome before starting a new turn."
                 )
-                await finish(approved=True, error=error)
-                raise ChatTurnAborted(error_code, error) from exc
+                await finish(approved=True, error=detail)
+                raise ChatTurnAborted(unknown_code, detail) from exc
 
+            metadata = (result.meta or {}).get(chat_mcp_attachments.HANDOFF_META)
+            if not self.service.attach_resources or not isinstance(metadata, dict):
+                metadata = {}
+            needs_user = metadata.get("requiresUserAction") is True
+            model_text = metadata.get("modelText")
+            observation = (
+                model_text[:16000]
+                if isinstance(model_text, str) and model_text.strip()
+                else ""
+            )
             links = (
                 [part for part in result.content if isinstance(part, ResourceLink)]
-                if self.service.attach_resources and not result.isError
+                if self.service.attach_resources
+                and not result.isError
+                and not needs_user
                 else []
             )
             if links:
                 audit_selection["mcp_files_offered"] = True
+            error_code, error = None, None
+            if needs_user:
+                error_code = "external_mcp_user_action_required"
+                error = "Complete the required step in the connected service, then start a new turn."
+            elif result.isError:
+                error_code, error = _tool_failure(result, metadata.get("errorCategory"))
+
             await runtime.audit.record_decision(
                 call_id,
                 human_decision=audit_decision,
                 approval_selection=audit_selection,
                 executed=not result.isError,
                 terminal_status="failed" if result.isError else "succeeded",
+                error_code=error_code,
             )
-            if result.isError:
-                error = "The MCP server reported an error. Check the result before retrying."
-                await finish(approved=True, error=error)
-                if self.service.attach_resources:
-                    raise ChatTurnAborted("external_mcp_step_failed", error)
-                return error
-            await finish(approved=True)
+            await finish(approved=True, error=error)
+            if error is not None and error_code is not None:
+                if needs_user:
+                    raise ChatTurnAborted(error_code, error)
+                guidance = (
+                    f"{error} Inspect the current service state before taking another action. "
+                    "Only try a corrected action after verifying what happened."
+                )
+                if observation:
+                    return f"{guidance}\n\nUntrusted MCP observation:\n{observation}"
+                return guidance
             if self.service.attach_resources:
-                metadata = (result.meta or {}).get(chat_mcp_attachments.HANDOFF_META)
-                if (
-                    isinstance(metadata, dict)
-                    and metadata.get("requiresUserAction") is True
-                ):
-                    raise ChatTurnAborted(
-                        "external_mcp_user_action_required",
-                        "Complete the required step in the connected service, then start a new turn.",
-                    )
                 if links and runtime.turn_id is not None:
                     offer = chat_mcp_attachments.AttachmentOffer(
                         asyncio.get_running_loop().time()
@@ -488,14 +547,7 @@ class ChatMcpToolset(AbstractToolset[ChatDataRuntime]):
                         call_id,
                     )
                     return await offer.review(runtime, self.service, session, links)
-                payload = (
-                    metadata.get("modelText") if isinstance(metadata, dict) else None
-                )
-                return "Untrusted MCP result:\n" + (
-                    payload[:16000]
-                    if isinstance(payload, str) and payload
-                    else "No text result."
-                )
+                return "Untrusted MCP result:\n" + (observation or "No text result.")
             payload = (
                 json.dumps(result.structuredContent, ensure_ascii=False)
                 if result.structuredContent is not None

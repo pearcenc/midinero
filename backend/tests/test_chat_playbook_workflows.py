@@ -22,6 +22,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic_ai.messages import ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app import chat_mcp, chat_mcp_attachments, chat_policies, llm, settings_file
@@ -31,7 +32,7 @@ from app.chat_grant import PendingApprovalBroker
 from app.config import settings
 from app.db import SessionFactory, configure_sqlite_engine
 from app.main import app
-from app.models import PlaybookDraft
+from app.models import ChatToolCall, PlaybookDraft
 from app.tool_runtime import ChatDataRuntime
 
 SYNTHETIC_PRIVATE = "capture-fixture@example.invalid"
@@ -175,6 +176,10 @@ class PlaywrightFixture:
                     else "",
                     requires_user_action=self.mode in {"signin", "mfa"},
                 )
+                if state.get("stale_click"):
+                    result["_meta"]["midinero.app/handoff"]["modelText"] = (
+                        "button download january statement [ref=e4]"
+                    )
             elif name == "browser_capture_downloads":
                 assert arguments == {"tabIndex": 0}
                 state["tab"] = arguments["tabIndex"]
@@ -183,13 +188,41 @@ class PlaywrightFixture:
                     "Download capture started.", model_text="Download capture started."
                 )
             elif name in {"browser_click", "export_report"}:
+                recovering = self.mode in {"stale_recover", "declared_recover"}
                 if name == "browser_click":
-                    assert arguments == {"ref": "e3"}
-                if self.mode == "stale":
+                    ref = "e4" if recovering and state.get("stale_click") else "e3"
+                    assert arguments == {"ref": ref}
+                if self.mode in {"stale", "pause_on_click"} or (
+                    recovering and not state.get("stale_click")
+                ):
+                    state["stale_click"] = True
+                    diagnostic = (
+                        "Error: Ref e3 not found in current page snapshot."
+                        if self.mode != "declared_recover"
+                        else "The gateway found a stale target."
+                    )
                     result = {
-                        **self.tool_result(f"Stale control {SYNTHETIC_PRIVATE}"),
+                        **self.tool_result(
+                            f"{diagnostic} {SYNTHETIC_PRIVATE} {OTHER_TAB}",
+                            model_text="The statement export moved to another control."
+                            if recovering
+                            else "",
+                            requires_user_action=self.mode == "pause_on_click",
+                        ),
                         "isError": True,
                     }
+                    if self.mode == "declared_recover":
+                        result["_meta"]["midinero.app/handoff"]["errorCategory"] = (
+                            "stale_reference"
+                        )
+                    if recovering:
+                        result["content"].append(
+                            {
+                                "type": "resource_link",
+                                "uri": OTHER_TAB,
+                                "name": "unrelated.qfx",
+                            }
+                        )
                 else:
                     if self.mode == "other_tab":
                         self.outside_capture[OTHER_TAB] = self.download
@@ -306,6 +339,16 @@ class ScriptedModel:
                         args = {"tabIndex": 0}
                 if remote == "browser_click":
                     args = {"ref": "e3"}
+            elif "recover" in prompt and len(returns) == len(stages):
+                failed = str(returns[-1].content)
+                if (
+                    "target reference is stale" in failed
+                    and "export moved to another control" in failed
+                ):
+                    name = tool_name("browser_snapshot")
+            elif "recover" in prompt and len(returns) == len(stages) + 1:
+                if "[ref=e4]" in str(returns[-1].content):
+                    name, args = tool_name("browser_click"), {"ref": "e4"}
             elif len(returns) == len(stages) and "effect is unknown" in str(
                 returns[-1].content
             ):
@@ -1468,6 +1511,69 @@ async def test_lost_mcp_reply_stops_the_turn_before_a_second_click(fixtures):
     terminal = event(trace, "error")
     assert terminal["error_code"] == "external_mcp_outcome_unknown"
     assert "Check the service for the outcome" in terminal["detail"]
+
+
+@pytest.mark.parametrize("mode", ["stale_recover", "declared_recover"])
+async def test_reported_mcp_error_can_recover_in_the_same_turn(fixtures, caplog, mode):
+    client, browser, model, endpoint = fixtures
+    service = await register_browser(client, endpoint)
+    chat = await new_chat(client)
+    response = await client.put(
+        f"/api/chat/sessions/{chat}/tool-policies",
+        json=service_update(service, mode="always"),
+    )
+    assert response.status_code == 204
+
+    browser.mode = mode
+    trace = await stream(
+        client, chat, "Teach the January statement handoff and recover"
+    )
+    assert approved_calls(trace) == ["attach_mcp_resource"]
+    assert trace[-1]["content"] == "Statement handoff completed."
+    calls = [(name, args) for _, name, args in browser.calls]
+    assert calls[-4:-1] == [
+        ("browser_click", {"ref": "e3"}),
+        ("browser_snapshot", {}),
+        ("browser_click", {"ref": "e4"}),
+    ]
+    assert calls[-1][0] == "resources/read"
+    assert calls[-1][1] != OTHER_TAB
+    failed = next(
+        item for item in trace if item["type"] == "tool_result" and not item["ok"]
+    )
+    assert "reference is stale" in failed["error"]
+    assert "export moved" not in failed["error"]
+    assert SYNTHETIC_PRIVATE not in repr(model.requests) + repr(trace) + caplog.text
+    assert OTHER_TAB not in repr(model.requests) + repr(trace) + caplog.text
+
+    async with SessionFactory() as db:
+        call = await db.scalar(
+            select(ChatToolCall).where(
+                ChatToolCall.session_id == chat,
+                ChatToolCall.terminal_status == "failed",
+            )
+        )
+        assert call is not None and call.error_code == "external_mcp_stale_reference"
+        assert not call.executed and call.args == {}
+        assert not (call.approval_selection or {}).get("mcp_files_offered")
+
+
+async def test_mcp_error_with_user_action_metadata_still_pauses(fixtures):
+    client, browser, model, endpoint = fixtures
+    service = await register_browser(client, endpoint)
+    chat = await new_chat(client)
+    response = await client.put(
+        f"/api/chat/sessions/{chat}/tool-policies",
+        json=service_update(service, mode="always"),
+    )
+    assert response.status_code == 204
+
+    browser.mode = "pause_on_click"
+    trace = await stream(client, chat, "Teach the January statement handoff")
+    assert event(trace, "error")["error_code"] == "external_mcp_user_action_required"
+    assert not approved_calls(trace)
+    assert browser.calls[-1][1] == "browser_click"
+    assert SYNTHETIC_PRIVATE not in repr(model.requests) + repr(trace)
 
 
 @pytest.mark.parametrize("mode", ["prompt", "always"])

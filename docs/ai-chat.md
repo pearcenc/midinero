@@ -146,9 +146,11 @@ per-row selection. These rules apply to the app's Admin chat tool calls.
 A service edit invalidates approval for the previous registration revision.
 Disabling Data access or archiving a chat clears its session rules and pending
 MCP reviews. The [database and installation binding](database.md#chat-tool-policies-and-captured-attachments)
-keeps a copied or restored file from inheriting authority. A lost tool reply
-ends the turn and tells the user to check the remote outcome before starting
-another turn.
+keeps a copied or restored file from inheriting authority. A tool result
+with `isError` includes a safe diagnostic so chat can check the current
+service state within the same turn. The audit records a fixed error code.
+Chat inspects what happened before attempting a corrected action. A lost
+tool reply ends the turn and asks the user to check the remote outcome.
 
 ### Reviewed MCP file attachments (#0482)
 
@@ -165,9 +167,14 @@ A service can include `_meta["midinero.app/handoff"].modelText` in the tool
 result for bounded, model-safe status or observations. It must exclude private
 data, credentials, filenames and resource handles from that text. Returning
 `requiresUserAction: true` in the same metadata pauses the turn for the user
-to act in the service. Midinero withholds the raw tool-result content and
-structured data on registrations with file handoff enabled. A browser service
-owns any capture, tab tracking and sanitization before producing its result.
+to act in the service, including when the tool result sets `isError`. For
+other tool errors, the agent receives the safe diagnostic and any supplied
+`modelText` observation. A service can set `errorCategory` to
+`stale_reference`, `invalid_option`, `invalid_arguments`, or `timeout`.
+Midinero can also recognize those errors from a bounded sample of raw error
+text and reports only the matched category's fixed description. Raw error text
+stays out of model responses and the audit. A browser service owns any capture,
+tab tracking and sanitization before producing its result.
 
 The approval card presents the originating service, cleaned filename, size if
 known and chat destination. **Attach and review** approves one candidate for
