@@ -522,7 +522,7 @@ onMounted(() => {
         <p class="approval-title">
           {{
             approval.approval_kind === 'attachment'
-              ? 'Attach a captured file'
+              ? 'Attach a file from this service'
               : 'Approval needed'
           }}
         </p>

@@ -220,7 +220,13 @@ export interface ToolPolicyService {
 export interface ToolPolicies {
   enabled: boolean
   services: ToolPolicyService[]
-  builtins: { name: string; review: boolean; opens_import_preview?: boolean }[]
+  builtin_revision: string
+  builtins: {
+    name: string
+    review: boolean
+    opens_import_preview?: boolean
+    policy: ToolPolicyRow
+  }[]
   history: {
     id: number
     at: string
@@ -234,7 +240,7 @@ export function getToolPolicies(sessionId: number): Promise<ToolPolicies> {
 }
 export function setToolPolicy(
   sessionId: number,
-  service: ToolPolicyService,
+  service: Pick<ToolPolicyService, 'id' | 'revision'>,
   tool: string | null,
   mode: ToolPolicyMode | 'inherit',
 ): Promise<void> {

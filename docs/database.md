@@ -356,16 +356,17 @@ settings file, not chat uploads.
 
 ## Chat tool policies and captured attachments
 
-`chat_tool_policies` records one rule for the reviewed service revision,
-optional original tool name, optional chat scope and enrolled database
-binding. Session scope uses the chat ID and durable scope uses zero. A
+`chat_tool_policies` records a rule for the reviewed tool or MCP service
+revision, optional chat scope and enrolled database binding. Built-in tools
+use a reserved service identity and a versioned built-in scope. Session scope
+uses the chat ID and durable scope uses zero. A
 policy change and its `chat_tool_policy_events` row share one SQLite
 transaction. The table records structured rule IDs, modes and scopes.
 External call audits record the dispatched service ID, original tool name and
 registration revision in the approval metadata. Automatic call audits also
-include the policy applied at dispatch. A successful attachment audit records
-the capture registration, so playbook drafts can verify the handoff against its
-source call.
+include the policy applied at dispatch. A tool call audit records whether it
+offered files, and the attachment audit records the service registration and
+source tool call ID. Playbook drafts verify the attachment against that call.
 
 The private app-wide settings file holds the installation UUID. The
 enrollment binding combines that UUID with the canonical SQLite path and

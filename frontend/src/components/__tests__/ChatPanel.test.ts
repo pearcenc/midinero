@@ -9,6 +9,7 @@ import {
   listMessages,
   listSessions,
   getToolPolicies,
+  setToolPolicy,
   sendMessage,
   updateSession,
   uploadFiles,
@@ -27,6 +28,7 @@ vi.mock('@/api/chat', () => ({
   listMessages: vi.fn(),
   listSessions: vi.fn(),
   getToolPolicies: vi.fn(),
+  setToolPolicy: vi.fn(),
   sendMessage: vi.fn(),
   updateSession: vi.fn(),
   uploadFiles: vi.fn(),
@@ -541,6 +543,7 @@ describe('ChatPanel', () => {
         enabled: true,
         services: [],
         builtins: [],
+        builtin_revision: '1',
         history: [],
       })
       const { wrapper, store } = await mountPanel()
@@ -576,11 +579,22 @@ describe('ChatPanel', () => {
     vi.mocked(listMessages).mockResolvedValue([])
     vi.mocked(getToolPolicies).mockResolvedValue({
       enabled: true,
+      builtin_revision: '1',
       builtins: [
         { name: 'get_account', review: false },
         { name: 'open_import', review: false, opens_import_preview: true },
         { name: 'update_ledger_entry', review: true },
-      ],
+      ].map((tool) => ({
+        ...tool,
+        policy: {
+          tool: tool.name,
+          mode: tool.review ? 'prompt' : 'always',
+          availability: 'available',
+          direct: false,
+          inherited: false,
+          durable_allow: false,
+        },
+      })),
       history: [],
       services: [
         {
@@ -639,19 +653,25 @@ describe('ChatPanel', () => {
     expect(wrapper.text()).toContain('Unavailable')
     const builtins = wrapper.get('[aria-labelledby="builtin-tool-approvals-title"]')
     expect(builtins.isVisible()).toBe(true)
-    const statusByTool = Object.fromEntries(
-      builtins
-        .findAll('dl > div')
-        .map((row) => [
-          row.get('dt').text(),
-          row.get('dd').text().replace(/\s+/g, ' '),
-        ]),
+    const write = builtins
+      .findAll('fieldset')
+      .find((row) => row.get('legend').text() === 'update_ledger_entry')!
+    expect(write.findAll('label').map((label) => label.text())).toEqual([
+      'Prompt',
+      'Allow for session',
+      'Always allow',
+    ])
+    expect(write.get<HTMLInputElement>('input').element.checked).toBe(true)
+    await write.findAll('input')[2]!.setValue(true)
+    await write.get('button').trigger('click')
+    await flushPromises()
+    expect(setToolPolicy).toHaveBeenCalledWith(
+      5,
+      expect.objectContaining({ id: 'builtin', revision: '1' }),
+      'update_ledger_entry',
+      'always',
     )
-    expect(statusByTool).toEqual({
-      get_account: 'No approval required',
-      open_import: 'No approval required · Import commit requires separate review',
-      update_ledger_entry: 'Prompt · Exact-change review',
-    })
+    expect(builtins.text()).toContain('Import commit requires separate review')
     expect(wrapper.get('[data-test="approval-list"]').attributes('style')).toContain(
       'display: none',
     )

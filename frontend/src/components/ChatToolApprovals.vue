@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 
 import { getToolPolicies, setToolPolicy } from '@/api/chat'
 import type {
@@ -16,7 +16,7 @@ const error = ref('')
 const busy = ref(false)
 const heading = ref<HTMLElement>()
 const edit = ref<{
-  service: ToolPolicyService
+  service: Pick<ToolPolicyService, 'id' | 'revision'>
   row: ToolPolicyRow
   mode: ToolPolicyMode | 'inherit'
 }>()
@@ -25,6 +25,28 @@ const labels: Record<ToolPolicyMode, string> = {
   session: 'Allow for session',
   always: 'Always allow',
 }
+
+const groups = computed(() => {
+  const current = policies.value
+  if (!current) return []
+  return [
+    ...current.services.map((service) => ({
+      ...service,
+      builtin: false,
+      rows: [service.policy, ...service.tools],
+    })),
+    {
+      id: 'builtin',
+      name: 'Built-in tools',
+      revision: current.builtin_revision,
+      enabled: true,
+      exceptions: 0,
+      builtin: true,
+      policy: undefined,
+      rows: current.builtins.map((tool) => tool.policy),
+    },
+  ]
+})
 
 async function load(): Promise<void> {
   const id = props.sessionId
@@ -67,7 +89,7 @@ function historyLabel(item: ToolPolicies['history'][number]): string {
     return 'Cleared session rules when Data access was turned off'
   if (item.action === 'chat_archived')
     return 'Cleared session rules when the chat was archived'
-  const service = policies.value?.services.find((value) => value.id === item.service_id)
+  const service = groups.value.find((value) => value.id === item.service_id)
   const mode =
     item.action === 'inherit'
       ? 'Use service default'
@@ -95,11 +117,16 @@ function historyLabel(item: ToolPolicies['history'][number]): string {
     <template v-if="policies">
       <h4>External MCP tools</h4>
       <p v-if="!policies.services.length">No external MCP services are configured.</p>
-      <section v-for="service in policies.services" :key="service.id">
+      <section
+        v-for="service in groups"
+        :key="service.id"
+        :aria-labelledby="service.builtin ? 'builtin-tool-approvals-title' : undefined"
+      >
+        <h4 v-if="service.builtin" id="builtin-tool-approvals-title">Built-in tools</h4>
         <fieldset
-          v-for="row in [service.policy, ...service.tools]"
+          v-for="row in service.rows"
           :key="row.tool ?? service.id"
-          :class="{ child: row.tool }"
+          :class="{ child: row.tool && !service.builtin }"
           :disabled="busy || !service.enabled"
         >
           <legend>
@@ -114,6 +141,9 @@ function historyLabel(item: ToolPolicies['history'][number]): string {
             >Availability unchecked</small
           >
           <small v-if="row.inherited"> · From service</small>
+          <small v-if="service.builtin && row.tool === 'open_import'">
+            Import commit requires separate review
+          </small>
           <div class="modes">
             <label v-for="(label, mode) in labels" :key="mode">
               <input
@@ -131,7 +161,7 @@ function historyLabel(item: ToolPolicies['history'][number]): string {
             </label>
           </div>
           <button
-            v-if="row.tool && row.direct"
+            v-if="row.tool && row.direct && !service.builtin"
             type="button"
             class="mn-btn mn-btn--sm"
             @click="edit = { service, row, mode: 'inherit' }"
@@ -139,7 +169,7 @@ function historyLabel(item: ToolPolicies['history'][number]): string {
             Use service default
           </button>
           <div v-if="edit?.row === row" class="policy-edit">
-            <p v-if="edit.mode === 'inherit'">
+            <p v-if="edit.mode === 'inherit' && service.policy">
               This removes this chat's and the durable tool override. The tool will use
               {{ labels[service.policy.mode] }} from the service.
             </p>
@@ -160,22 +190,6 @@ function historyLabel(item: ToolPolicies['history'][number]): string {
             </button>
           </div>
         </fieldset>
-      </section>
-      <section aria-labelledby="builtin-tool-approvals-title">
-        <h4 id="builtin-tool-approvals-title">Built-in tools</h4>
-        <p v-if="!policies.enabled">Unavailable while Data access is off.</p>
-        <dl class="builtin-policies">
-          <div v-for="tool in policies.builtins" :key="tool.name">
-            <dt>{{ tool.name }}</dt>
-            <dd v-if="tool.review"><strong>Prompt</strong> · Exact-change review</dd>
-            <dd v-else>
-              No approval required
-              <small v-if="tool.opens_import_preview">
-                · Import commit requires separate review
-              </small>
-            </dd>
-          </div>
-        </dl>
       </section>
       <details v-if="policies.history.length">
         <summary>Policy history</summary>
@@ -213,21 +227,6 @@ fieldset {
 }
 legend {
   font-weight: 600;
-}
-.builtin-policies {
-  margin: 8px 0;
-}
-.builtin-policies > div {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 4px 12px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--color-border);
-  overflow-wrap: anywhere;
-}
-.builtin-policies dd {
-  margin: 0;
 }
 .child {
   margin-inline-start: 20px;

@@ -1,7 +1,9 @@
 """Outgoing MCP settings, discovery allowlist, and per-call approval."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -203,3 +205,31 @@ async def test_unavailable_service_has_no_tools(monkeypatch):
     )
     async with chat_mcp.ChatMcpToolset(service) as toolset:
         assert await toolset.get_tools(None) == {}
+
+
+def test_legacy_file_handoff_settings_keep_protected_services_disabled():
+    registration = {
+        "name": "Fixture",
+        "url": "https://test.example/mcp",
+        "transport": "streamable_http",
+        "tools": ["export"],
+        "enabled": True,
+        "capture_downloads": False,
+        "id": "feed00000000",
+        "revision": "fixture",
+    }
+    ordinary = chat_mcp.Service.model_validate(
+        chat_mcp.parse_services([registration])[0]
+    )
+    legacy_revision = sha256(
+        json.dumps(registration, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert ordinary.enabled and not ordinary.attach_resources
+    assert ordinary.approval_revision() == legacy_revision
+
+    protected = chat_mcp.parse_services([{**registration, "capture_downloads": True}])[
+        0
+    ]
+    assert protected["attach_resources"] is True
+    assert protected["enabled"] is False
+    assert chat_mcp.parse_services([protected]) == [protected]

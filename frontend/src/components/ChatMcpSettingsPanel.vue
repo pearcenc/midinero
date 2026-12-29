@@ -51,7 +51,7 @@ function edit(service?: ChatMcpService) {
         transport: service.transport,
         tools: [...service.tools],
         enabled: service.enabled,
-        capture_downloads: service.capture_downloads,
+        attach_resources: service.attach_resources,
       }
     : { name: '', url: '', transport: 'streamable_http', tools: [], enabled: false }
 }
@@ -76,11 +76,11 @@ function save() {
   if (!current) return
   void run(async () => {
     const saved = await saveChatMcpService(
-      current.capture_downloads &&
-        (current.transport !== 'streamable_http' ||
-          !current.tools.includes('browser_capture_downloads'))
-        ? { ...current, capture_downloads: false }
-        : current,
+      {
+        ...current,
+        attach_resources:
+          current.transport === 'streamable_http' && !!current.attach_resources,
+      },
       editingId.value,
     )
     services.value = [
@@ -172,14 +172,9 @@ function remove() {
           {{ tool }}
         </label>
       </fieldset>
-      <label
-        v-if="
-          draft.transport === 'streamable_http' &&
-          draft.tools.includes('browser_capture_downloads')
-        "
-      >
-        <input v-model="draft.capture_downloads" type="checkbox" />
-        Enable reviewed Playwright download handoff
+      <label v-if="draft.transport === 'streamable_http'">
+        <input v-model="draft.attach_resources" type="checkbox" />
+        Allow files from this service to be attached after approval
       </label>
       <label><input v-model="draft.enabled" type="checkbox" /> Enabled in chat</label>
       <div class="actions">

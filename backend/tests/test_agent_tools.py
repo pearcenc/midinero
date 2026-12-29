@@ -322,7 +322,7 @@ def test_shell_contract_is_language_neutral_and_hides_audit_mechanics() -> None:
 def test_data_prompt_policy_snapshot() -> None:
     """Pin the model-visible policy separately from tool execution contracts."""
     assert sha256(agent_mod.CHAT_SYSTEM_PROMPT_DATA.encode()).hexdigest() == (
-        "b3209817a4d8e612dfa4b86dbfb7dba5f995d53fb15485cb60ff67155f766640"
+        "e3a4d32597f9fe1507801ac5a0199debf4c9a21d5acc7a3b4b719cdb220692da"
     )
 
 
