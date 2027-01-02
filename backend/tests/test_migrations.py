@@ -320,6 +320,88 @@ def _alembic(database: Path, *arguments: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize("revision", ["0034_mcp_access", "0037_playbooks"])
+def test_chat_rollback_preserves_installed_database_data(
+    tmp_path: Path, revision: str
+) -> None:
+    database = tmp_path / "chat-rollback.test.db"
+    _alembic(database, "upgrade", revision)
+    engine = create_engine(f"sqlite:///{database}")
+    tables = ["accounts", "chat_sessions", "chat_uploads"]
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO accounts (id, name, kind, opening_balance)"
+                " VALUES (1, 'Synthetic', 'checking', 1234)"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO chat_sessions (id, uid, title)"
+                " VALUES (1, '00000000000000000000000000000001', 'Synthetic chat')"
+            )
+        )
+        upload = Base.metadata.tables["chat_uploads"]
+        connection.execute(
+            upload.insert().values(
+                session_id=1,
+                name="synthetic.qfx",
+                media_type="application/x-qfx",
+                size_bytes=12,
+                sha256="a" * 64,
+            )
+        )
+        if revision == "0037_playbooks":
+            connection.execute(
+                upload.update().values(capture_receipt="synthetic-receipt")
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO playbooks (id, revision, archived)"
+                    " VALUES ('00000000000000000000000000000002', 1, 0)"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO chat_tool_policies"
+                    " (id, binding, service_id, revision, tool, chat_scope, mode)"
+                    " VALUES ('00000000000000000000000000000003', 'synthetic',"
+                    " 'builtin', '1', 'set_label', 0, 'always')"
+                )
+            )
+            tables.extend(["playbooks", "chat_tool_policies"])
+        columns = {
+            table: [col["name"] for col in inspect(connection).get_columns(table)]
+            for table in tables
+        }
+        snapshots = {
+            table: connection.execute(
+                text(f"SELECT {', '.join(columns[table])} FROM {table}")
+            ).all()
+            for table in tables
+        }
+
+    result = _migrate(database)
+    assert result.returncode == 0, result.stderr
+    with engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one()
+            == "0037_playbooks"
+        )
+        for table, rows in snapshots.items():
+            assert (
+                connection.execute(
+                    text(f"SELECT {', '.join(columns[table])} FROM {table}")
+                ).all()
+                == rows
+            )
+        assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
+        assert connection.execute(text("PRAGMA integrity_check")).scalar_one() == "ok"
+    engine.dispose()
+
+
 def test_0003_carries_a_differing_pending_amount_into_an_override(
     tmp_path: Path,
 ) -> None:

@@ -104,6 +104,23 @@ def test_unknown_keys_are_ignored_with_a_warning(
     assert "mask_amounts" in caplog.text
 
 
+def test_retired_chat_settings_are_preserved_without_exposing_them(
+    _own_settings_file: Path,
+):
+    retired = {
+        "chat_mcp_services": [{"id": "synthetic", "enabled": True}],
+        "chat_policy_installation": "00000000-0000-0000-0000-000000000001",
+    }
+    _own_settings_file.write_text(json.dumps(retired))
+    assert settings_file.values() == settings_file.defaults()
+
+    saved = settings_file.update({"chat_model": "chosen/Model"})
+    assert saved["chat_model"] == "chosen/Model"
+    assert retired.keys().isdisjoint(saved)
+    document = json.loads(_own_settings_file.read_text())
+    assert {name: document[name] for name in retired} == retired
+
+
 def test_custom_endpoints_are_validated(_own_settings_file: Path):
     endpoint = "a" * 32
     _own_settings_file.write_text(

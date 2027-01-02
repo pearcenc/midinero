@@ -296,45 +296,6 @@ whose migration fails reopening the previous file with its data; and an old
 file backed up before its upgrade, Open… refusing that backup, and restoring it
 taking no second backup.
 
-### Unattended chat workflows (#0490)
-
-`test_chat_playbook_workflows.py` starts the app and a controlled MCP gateway
-on ephemeral loopback ports. Each test migrates a fresh `workflows.test.db`
-and uses its own `*.test.json` settings. Pydantic AI calls a scripted local
-model through the normal chat agent build. The fixture driver posts messages,
-reads SSE and submits approvals through the app APIs. The gateway implements
-the reviewed file handoff contract with tool-result resource links and
-session-scoped binary `resources/read`. A non-browser export exercises the
-same contract, including the registration opt-in and rejection of a URI
-mentioned only in text. The fixture simulates sign-in and MFA without opening
-a real browser or using a live institution, credentials, a model provider,
-or manual interaction.
-
-- **Statement handoff.** The cold fixture reaches one MCP review and asks
-  for a procedure after two model requests. The warmed fixture recalls the
-  approved revision, makes four authorized browser calls without per-call
-  prompts, and reaches one attachment review in five model requests. The
-  driver compares the ordinary preview with a direct upload and commits it
-  separately. It checks the matched account, dates, exact rows and repeat
-  warning. A second commit adds zero rows. The script exercises invalid,
-  oversized and interrupted responses, expired capture, cancellation,
-  changed registration, foreign selection, wrong tab and stale browser
-  controls. It checks that synthetic PII and resource handles stay out of
-  model requests and logs.
-- **Monthly reconciliation.** The cold fixture reads a balance and asks
-  which check to run. The warm fixture uses three model requests and two
-  reads to report a 25-cent discrepancy across three January entries,
-  without altering the ledger. A separately reviewed revision changes the
-  report order on the next fresh turn. Other accounts and months are seeded
-  with distractor entries. The driver checks explicit, alias and local text
-  recall, scope and access gates, and stale or expired draft decisions.
-
-The separate policy and curation assertions cover registration scope, tool
-exceptions, dispatch rechecks, a lost reply after a click, draft provenance
-when a service changes, restart and database-binding behavior,
-archive/republish concurrency, and stale references. These tests run under
-`make backend-test` alongside the browser, frontend and documentation gates.
-
 ## Reduced real-export fixtures
 
 Some derivations are only worth trusting against the shape of the data they
@@ -460,9 +421,7 @@ local-file escape checks in Electron. It records external-browser launches and
 asserts none occur. The test supports `MIDINERO_BUNDLE`; after `make desktop`,
 `./scripts/run-bundle-check.sh e2e/report-boundary.spec.ts --grep 'built report runtime'`
 launches a relocated copy with its bundled interpreter, parser dependencies and
-frontend runtime. If Playwright fails, the runner prints the end of the
-disposable backend log and the available disk space before removing the copy.
-A normal checkout run uses `node scripts/run-desktop-tests.mjs
+frontend runtime. A normal checkout run uses `node scripts/run-desktop-tests.mjs
 e2e/report-boundary.spec.ts`.
 
 Report tool tests (#0370) cover exact pre-validation audit arguments, invalid
@@ -519,10 +478,7 @@ application's PATH. The harness disables Corepack's download prompt; the
 installed app itself uses only its bundled runtime. The Windows packaging job
 runs this lifecycle. Its test-identity installers use `lzma2/fast` to shorten
 compilation. The Windows copied-bundle check also issues a repeated quit request
-and checks that shutdown clears the disposable database's SQLite sidecars. On
-failure, the runner reports the backend's shutdown log from its disposable
-workspace. The backend tests also exercise reaching lifespan shutdown with an
-HTTP response still open when the desktop pipe closes.
+and checks that shutdown clears the disposable database's SQLite sidecars.
 
 Workflow help (#0349) tests cover the preference migration/default, ReadOnly
 operational access, independent and concurrent dismissals, invalid topics,

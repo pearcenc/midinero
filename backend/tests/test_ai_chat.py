@@ -96,6 +96,18 @@ def test_render_activity_empty() -> None:
     assert chat_service.render_activity([]) == ""
 
 
+def test_retired_playbook_recall_is_not_replayed() -> None:
+    recall = {"type": "playbook_recalled", "title": "Synthetic procedure"}
+    result = {"type": "tool_result", "tool": "list_accounts", "ok": True}
+    activity: list[dict[str, object]] = [recall, result]
+    assert chat_service.visible_activity(activity) == [result]
+    assert chat_service.render_activity(activity) == chat_service.render_activity(
+        [result]
+    )
+    assert chat_service.render_activity([recall]) == ""
+    assert activity == [recall, result]
+
+
 def test_render_activity_orders_entries() -> None:
     activity = [
         {"type": "tool_result", "tool": "read_forecast", "kind": "read", "ok": True},

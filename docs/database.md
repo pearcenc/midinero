@@ -354,36 +354,6 @@ partial names then end in `.test.db`. The test runners and
 Backups are plaintext, owner-only, and hold only the database file: not the
 settings file, not chat uploads.
 
-## Chat tool policies and captured attachments
-
-`chat_tool_policies` records a rule for the reviewed tool or MCP service
-revision, optional chat scope and enrolled database binding. Built-in tools
-use a reserved service identity and a versioned built-in scope. Session scope
-uses the chat ID and durable scope uses zero. A
-policy change and its `chat_tool_policy_events` row share one SQLite
-transaction. The table records structured rule IDs, modes and scopes.
-External call audits record the dispatched service ID, original tool name and
-registration revision in the approval metadata. Automatic call audits also
-include the policy applied at dispatch. A tool call audit records whether it
-offered files, and the attachment audit records the service registration and
-source tool call ID. Playbook drafts verify the attachment against that call.
-
-The private app-wide settings file holds the installation UUID. The
-enrollment binding combines that UUID with the canonical SQLite path and
-the filesystem's file ID and device, plus its birth time when available.
-A copy to another path, another installation, or an atomic replacement
-gets a different binding. The desktop restore operation moves the original
-database aside before installing a new verified copy, so a restore at the
-same path also loses standing authority. Policy events remain available as
-history. The app does not migrate in-process approvals to standing rules.
-
-A captured file uses the ordinary `chat_uploads` row and workspace storage.
-The nullable unique receipt binds a grant and candidate to the committed
-upload in the initiating chat message. Transfer checks run before fetching
-and again before storing, with the final deduplication and attachment write
-serialized in one SQLite writer transaction. Capture and resource handles
-are process-local and absent from the SQLite record.
-
 ## MCP tool context (#0480)
 
 `chat_sessions.mcp` distinguishes MCP audit and report owners from browser
@@ -457,9 +427,17 @@ docstring states its data rules in full; in brief:
 | `0032_one_money_import` | singleton import record and backfill from `mny:` ledger FITIDs; records unknown historical filenames/summaries explicitly, and refuses downgrade |
 | `0033_mcp_tool_context` | identifies MCP audit and report owners in `chat_sessions`; existing sessions remain browser chats |
 | `0034_mcp_access` | creates the container MCP access singleton table without a credential |
-| `0035` | database-bound chat tool policies and their change history (#0486) |
-| `0036` | nullable captured-attachment receipt on `chat_uploads` (#0482) |
-| `0037` | playbook identities, revisions, reviewed drafts and their active FTS5 index (#0485) |
+| `0035` | retained chat tool policies and audit events |
+| `0036` | retained nullable capture receipt on ordinary chat uploads |
+| `0037` | retained playbook procedures, revisions, drafts and search index |
+
+The chat experience uses the v0.1.4 behavior. The additive revisions
+`0035`–`0037` remain in the migration chain so existing installations can open
+their files without a downgrade or data deletion. Files at `0034` migrate to
+`0037` as usual. The retired tables and receipt stay in the schema, and
+captured files remain accessible as ordinary chat attachments. The app also
+preserves retired Chat MCP registration and policy-binding values in the
+private settings file when saving active settings.
 
 Before `0028` runs, `app.migrate` creates a missing settings file and, unless
 `MIDINERO_SETTINGS_COPY=0`, copies the app-wide columns of the database it is
@@ -568,23 +546,6 @@ the text, and English word endings are stemmed away (`payments` finds `Pays`).
 - **FTS5 must be compiled in.** It is in the development interpreter's SQLite
   and in the payload's standalone CPython. `scripts/check_payload.py` checks
   the payload's SQLite, and a missing FTS5 also fails the baseline migration.
-
-### Procedural playbook search (#0485)
-
-`playbooks` stores the active revision pointer, archive status and optional
-verification provenance. `playbook_revisions` stores immutable content by
-playbook ID and revision. Source chats use a nullable foreign key with
-`ON DELETE SET NULL`. Publication checks the expected revision and archive
-state in the same writer transaction. Archiving removes the indexed
-document. Republishing creates a new revision and indexes its approved
-content. The active-only `playbooks_fts` index ranks title, aliases, scope
-and procedure text, and is independent of the legacy `memories_fts` index.
-
-Drafts have a source chat and turn, an optimistic base revision, safe
-evidence status and a review version with an expiry. An acceptance token is
-bound to the file used for review. The draft never enters the active index.
-Playbook tables, draft evidence and policy data are absent from the curated
-reporting views.
 
 ## The HELOC account kind and lender snapshots
 

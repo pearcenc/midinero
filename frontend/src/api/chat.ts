@@ -7,15 +7,7 @@
  * dispatches `token` / `done` / `error` events to `onEvent`.
  */
 import { jsonInit, request } from './client'
-import type { PlaybookDraft, PlaybookRecall } from './playbooks'
-import type {
-  AppliedToolPolicy,
-  ChatMcpApproval,
-  ChatMessage,
-  ChatSession,
-  ChatUpload,
-  WebCitation,
-} from './types'
+import type { ChatMessage, ChatSession, ChatUpload, WebCitation } from './types'
 
 export type ToolActivityEvent = {
   type: 'tool'
@@ -39,11 +31,6 @@ export type ApprovalRequestEvent = {
   changes: { columns: string[]; rows: string[][]; selectionIds?: string[] }
   safety_verdict: string
   requires_care?: boolean
-  approval_kind?: 'attachment'
-  mcp_service?: ChatMcpApproval
-  mcp_tool?: string
-  mcp_session_id?: number
-  turn_id?: number
 }
 export type ToolResultEvent = {
   type: 'tool_result'
@@ -51,7 +38,6 @@ export type ToolResultEvent = {
   kind: 'read' | 'write' | 'search' | 'page_read' | 'report'
   ok: boolean
   approved?: boolean
-  policy?: AppliedToolPolicy | null
   decision?: string
   error?: string
   args?: Record<string, unknown>
@@ -98,8 +84,6 @@ export type OpenImportEvent = {
   name: string
 }
 export type ChatStreamEvent =
-  | PlaybookRecall
-  | { type: 'playbook_draft'; draft: PlaybookDraft }
   | OpenImportEvent
   | { type: 'token'; text: string; subturn?: string }
   | {
@@ -177,76 +161,16 @@ export function closeMessageStream(sessionId: number): void {
   streamControllers.get(sessionId)?.abort()
 }
 
-export type McpChatApprovalScope = 'service' | 'tool'
-
 /** Approve a pending write-grant; the suspended write tool then executes. */
 export async function approveGrant(
   grantId: string,
   selectionIds?: string[],
-  scope?: McpChatApprovalScope,
-  destination?: { chat_session_id: number; chat_turn_id: number },
 ): Promise<void> {
   await request(
     `/api/chat/grants/${grantId}/approved`,
-    selectionIds || scope
-      ? jsonInit('POST', {
-          selection_ids: selectionIds,
-          ...destination,
-          approve_for_chat: scope === 'service' || undefined,
-          approve_tool_for_chat: scope === 'tool' || undefined,
-        })
+    selectionIds
+      ? jsonInit('POST', { selection_ids: selectionIds })
       : { method: 'POST' },
-  )
-}
-
-export type ToolPolicyMode = 'prompt' | 'session' | 'always'
-export interface ToolPolicyRow {
-  tool: string | null
-  mode: ToolPolicyMode
-  direct: boolean
-  inherited: boolean
-  availability: 'available' | 'unavailable' | 'unknown'
-  durable_allow: boolean
-}
-export interface ToolPolicyService {
-  id: string
-  name: string
-  revision: string
-  enabled: boolean
-  policy: ToolPolicyRow
-  tools: ToolPolicyRow[]
-  exceptions: number
-}
-export interface ToolPolicies {
-  enabled: boolean
-  services: ToolPolicyService[]
-  builtin_revision: string
-  builtins: {
-    name: string
-    review: boolean
-    opens_import_preview?: boolean
-    policy: ToolPolicyRow
-  }[]
-  history: {
-    id: number
-    at: string
-    action: string
-    service_id?: string
-    tool?: string
-  }[]
-}
-export function getToolPolicies(sessionId: number): Promise<ToolPolicies> {
-  return request(`/api/chat/sessions/${sessionId}/tool-policies`)
-}
-export function setToolPolicy(
-  sessionId: number,
-  service: Pick<ToolPolicyService, 'id' | 'revision'>,
-  tool: string | null,
-  mode: ToolPolicyMode | 'inherit',
-): Promise<void> {
-  return request(
-    `/api/chat/sessions/${sessionId}/tool-policies`,
-    jsonInit('PUT', { service_id: service.id, revision: service.revision, tool, mode }),
   )
 }
 
@@ -261,7 +185,6 @@ export async function sendMessage(
   content: string,
   onEvent: (event: ChatStreamEvent) => void,
   uploadIds: number[] = [],
-  playbookId?: string,
 ): Promise<void> {
   const controller = new AbortController()
   streamControllers.set(sessionId, controller)
@@ -270,7 +193,7 @@ export async function sendMessage(
     resp = await fetch(`/api/chat/sessions/${sessionId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content, upload_ids: uploadIds, playbook_id: playbookId }),
+      body: JSON.stringify({ content, upload_ids: uploadIds }),
       signal: controller.signal,
     })
   } catch (err) {

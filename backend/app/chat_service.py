@@ -179,6 +179,15 @@ def _activity_line(entry: dict[str, object]) -> str:
     return f"{label} -> ok"
 
 
+def visible_activity(
+    activity: list[dict[str, object]] | None,
+) -> list[dict[str, object]] | None:
+    # Keep retired recall events on disk without replaying them as tool calls.
+    return [
+        entry for entry in (activity or []) if entry.get("type") != "playbook_recalled"
+    ] or None
+
+
 def render_activity(activity: list[dict[str, object]] | None) -> str:
     """Render a turn's activity trail into a delimited, structured recap.
 
@@ -187,6 +196,7 @@ def render_activity(activity: list[dict[str, object]] | None) -> str:
     ``ACTIVITY_HEADER``/``ACTIVITY_FOOTER`` so it reads as data for the model.
     Batch proposals retain their arguments as unverified reference data (#0348).
     """
+    activity = visible_activity(activity)
     if not activity:
         return ""
     lines = [ACTIVITY_HEADER]
@@ -219,8 +229,9 @@ def build_history(rows: list[ChatMessage]) -> list[ModelMessage]:
             messages.append(ModelRequest(parts=[UserPromptPart(content=row.content)]))
         else:
             content = row.content
-            if row.activity:
-                content = f"{content}\n\n{render_activity(row.activity)}"
+            recap = render_activity(row.activity)
+            if recap:
+                content = f"{content}\n\n{recap}"
             messages.append(ModelResponse(parts=[TextPart(content=content)]))
     return messages
 

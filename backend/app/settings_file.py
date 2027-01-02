@@ -159,25 +159,6 @@ def _parse_adopted(value: object) -> str | None:
         ) from exc
 
 
-def _parse_chat_mcp(value: object) -> list[dict[str, Any]]:
-    from app.chat_mcp import parse_services
-
-    try:
-        return parse_services(value)
-    except ValueError as exc:
-        raise _invalid("chat_mcp_services", "contains an invalid service") from exc
-
-
-def _parse_installation(value: object) -> str | None:
-    from uuid import UUID
-
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError("expected an installation UUID")
-    return UUID(value).hex
-
-
 def _same(value: Any) -> object:
     return value
 
@@ -192,8 +173,6 @@ KEYS: Final[dict[str, _Key]] = {
     "help_dismissals": _Key({}, _parse_help, _same),
     "active_model_source": _Key("codex", _parse_active_source, _same),
     "custom_model_sources": _Key("{}", _parse_sources, json.loads),
-    "chat_policy_installation": _Key(None, _parse_installation, _same),
-    "chat_mcp_services": _Key([], _parse_chat_mcp, _same),
     "sandbox_backend": _Key("pyodide", _parse_sandbox, _same),
     "env_settings_adopted_at": _Key(None, _parse_adopted, _same),
 }
@@ -229,7 +208,10 @@ def parse(name: str, value: object) -> Any:
         raise _invalid(name, str(exc)) from exc
 
 
-def _load(target: Path) -> dict[str, Any]:
+_RETIRED_CHAT_KEYS = frozenset({"chat_mcp_services", "chat_policy_installation"})
+
+
+def _load(target: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
@@ -239,7 +221,11 @@ def _load(target: Path) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise SettingsFileError(target, "must hold a JSON object")
     loaded = defaults()
+    retired = {}
     for name, value in raw.items():
+        if name in _RETIRED_CHAT_KEYS:
+            retired[name] = value
+            continue
         if name not in KEYS:
             log.warning("ignoring unknown key %r in settings file %s", name, target)
             continue
@@ -247,11 +233,14 @@ def _load(target: Path) -> dict[str, Any]:
             loaded[name] = parse(name, value)
         except runtime_settings.SettingsValidationError as exc:
             raise SettingsFileError(target, exc.message, field=name) from exc
-    return loaded
+    return loaded, retired
 
 
 def _encode(values: Mapping[str, Any]) -> str:
     document = {name: KEYS[name].dump(values[name]) for name in KEYS}
+    document.update(
+        (name, values[name]) for name in _RETIRED_CHAT_KEYS if name in values
+    )
     return json.dumps(document, indent=2) + "\n"
 
 
@@ -325,7 +314,7 @@ def values() -> dict[str, Any]:
     identity = (str(target), stat.st_mtime_ns, stat.st_size, stat.st_ino)
     if _cache is not None and _cache[0] == identity:
         return dict(_cache[1])
-    loaded = _load(target)
+    loaded, _ = _load(target)
     _remember(target, loaded)
     return dict(loaded)
 
@@ -337,10 +326,10 @@ def update(changes: Mapping[str, object]) -> dict[str, Any]:
     now, not into the cache, so another process's write is not undone.
     """
     target = path()
-    current = _load(target) if target.is_file() else defaults()
+    current, retired = _load(target) if target.is_file() else (defaults(), {})
     for name, value in changes.items():
         current[name] = parse(name, value)
-    temporary = _temporary(target, current)
+    temporary = _temporary(target, {**current, **retired})
     try:
         os.replace(temporary, target)
     finally:

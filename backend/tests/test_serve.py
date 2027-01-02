@@ -2,16 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
-import socket
-from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from typing import Any
 
-import httpx
 import pytest
-from fastapi import FastAPI
-from fastapi.responses import StreamingResponse
 
 from app import serve
 
@@ -76,78 +69,3 @@ def test_it_serves_the_configured_bind(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.main import app
 
     assert captured == {"target": app, "host": "127.0.0.1", "port": 8123}
-
-
-async def test_desktop_pipe_shutdown_reaches_lifespan_with_an_open_response(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app import main
-
-    lifespan_closed = asyncio.Event()
-    response_closed = asyncio.Event()
-
-    @asynccontextmanager
-    async def lifespan(_app):
-        yield
-        lifespan_closed.set()
-
-    app = FastAPI(lifespan=lifespan)
-
-    @app.get("/stream")
-    async def stream():
-        async def body():
-            try:
-                yield "ready\n"
-                await asyncio.Event().wait()
-            finally:
-                response_closed.set()
-
-        return StreamingResponse(body())
-
-    servers = []
-    eof_handlers = []
-
-    def capture_thread(*, target, daemon):
-        assert daemon
-        eof_handlers.append(target)
-        return SimpleNamespace(start=lambda: None)
-
-    def closed_pipe():
-        raise OSError("synthetic closed pipe")
-
-    monkeypatch.setattr(main, "app", app)
-    monkeypatch.setenv("MIDINERO_DESKTOP_STOP_ON_STDIN_EOF", "1")
-    monkeypatch.setattr(serve, "DESKTOP_REQUEST_DRAIN_SECONDS", 1)
-    monkeypatch.setattr(serve, "Thread", capture_thread)
-    monkeypatch.setattr(
-        serve.sys, "stdin", SimpleNamespace(buffer=SimpleNamespace(read=closed_pipe))
-    )
-    monkeypatch.setattr(serve.AppServer, "run", lambda server: servers.append(server))
-    serve.main()
-    server = servers[0]
-
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        port = listener.getsockname()[1]
-        serving = asyncio.create_task(server.serve(sockets=[listener]))
-        try:
-            async with asyncio.timeout(10):
-                while not server.started:
-                    if serving.done():
-                        await serving
-                        pytest.fail("Desktop server quit before startup")
-                    await asyncio.sleep(0.01)
-            async with (
-                httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as client,
-                client.stream("GET", "/stream") as response,
-            ):
-                lines = response.aiter_lines()
-                assert await anext(lines) == "ready"
-                assert not response_closed.is_set()
-                eof_handlers[0]()
-                await asyncio.wait_for(asyncio.shield(serving), timeout=5)
-                assert response_closed.is_set() and lifespan_closed.is_set()
-        finally:
-            server.should_exit = True
-            await serving

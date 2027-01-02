@@ -85,22 +85,6 @@ class WriteDenied(Exception):
 
 
 @dataclass(frozen=True)
-class McpApprovalScope:
-    session_id: int
-    service_id: str
-    revision: str
-    tool: str | None = None
-
-    def registration_reference(self) -> dict[str, object]:
-        return {
-            "kind": "mcp_tool",
-            "service_id": self.service_id,
-            "tool": self.tool,
-            "revision": self.revision,
-        }
-
-
-@dataclass(frozen=True)
 class ApprovalProposal:
     """The structured, redacted proposal a write tool surfaces for approval.
 
@@ -118,7 +102,6 @@ class ApprovalProposal:
     turn_id: int | None = None
     changes: dict[str, object] | None = None
     selection_ids: frozenset[str] | None = None
-    mcp_scope: McpApprovalScope | None = None
 
 
 @dataclass
@@ -144,7 +127,6 @@ class PendingApprovalBroker:
     ) -> None:
         self._request_decision = request_decision
         self.timeout_seconds = timeout_seconds
-        self.decision_lock = asyncio.Lock()
         self._grants: dict[str, _PendingGrant] = {}
         self._loop = asyncio.get_running_loop()
 
@@ -201,7 +183,7 @@ class PendingApprovalBroker:
     ) -> bool:
         """Resolve a pending grant; ``False`` when unknown/already resolved."""
         grant = self._grants.get(grant_id)
-        if grant is None or not self.pending(grant_id):
+        if grant is None or grant.future.done():
             return False
         if selection_ids is not None:
             if not selection_ids or len(selection_ids) != len(set(selection_ids)):
@@ -212,23 +194,6 @@ class PendingApprovalBroker:
             decision = ApprovalDecision(str(decision), tuple(selection_ids))
         grant.future.set_result(decision)
         return True
-
-    def discard(self, grant_id: str) -> None:
-        self._grants.pop(grant_id, None)
-
-    def pending(self, grant_id: str) -> bool:
-        grant = self._grants.get(grant_id)
-        return (
-            grant is not None
-            and not grant.future.done()
-            and self._loop.time() < grant.expiry
-        )
-
-    def cancel_mcp(self, session_id: int) -> None:
-        for grant_id, grant in self._grants.items():
-            scope = grant.proposal.mcp_scope
-            if scope is not None and scope.session_id == session_id:
-                self.resolve(grant_id, "cancelled")
 
     def cancel_turn(self, turn_id: int, decision: Decision = "cancelled") -> int:
         """Make every unresolved grant owned by ``turn_id`` non-actionable."""

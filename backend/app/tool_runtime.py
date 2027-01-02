@@ -16,7 +16,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -30,9 +30,6 @@ from app.db import SessionFactory
 from app.models import ChatSession
 from app.pyvisor_client import PyvisorClient, compute_session_id
 from app.sql_query import execute_financial_query
-
-if TYPE_CHECKING:
-    from app.playbook_recall import RecalledPlaybook
 
 # A single outbound SSE frame. Tools push these into the outbox; ``event_stream``
 # is the single consumer that drains them (see app/api/chat.py).
@@ -256,8 +253,6 @@ class ChatDataRuntime:
     # reads whichever sandbox is active (#0416). ``None`` with no database file.
     uploads_dir: Path | None = None
     mcp: bool = False
-    chat_admin: bool = False
-    playbook: RecalledPlaybook | None = None
     mcp_generation: UUID | None = None
     # Shorthand for a Pyvisor-shaped client (``run(session_id, command,
     # timeout)``) and its session id: when set, and ``sandbox`` is not,
@@ -343,17 +338,6 @@ class ChatDataRuntime:
                 await inner.commit()
             await outer.commit()
 
-    async def check_playbook(self, session: AsyncSession | None = None) -> None:
-        if self.playbook is None:
-            return
-        from app.playbook_recall import ensure_current
-
-        if session is not None:
-            await ensure_current(session, self.playbook, self.session_id, self.turn_id)
-            return
-        async with self.session_factory() as lookup:
-            await self.check_playbook(lookup)
-
     async def lock_active_turn(self, session: AsyncSession) -> None:
         """Lock the durable turn immediately before an approved write.
 
@@ -362,7 +346,6 @@ class ChatDataRuntime:
         commits before cancellation becomes durable; no write can begin after
         the durable cancelled state.
         """
-        await self.check_playbook(session)
         if self.turn_id is None:
             return
         from app.models import ChatTurn, ChatTurnStatus

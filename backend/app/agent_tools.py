@@ -36,13 +36,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import app.repositories as repo
 import app.services as services
 import app.tool_safety as tool_safety
-from app import chat_policies, clock
+from app import clock
 from app.budget_service import build_budget
 from app.chat_grant import (
     ApprovalDecision,
     ApprovalProposal,
     ChatTurnAborted,
-    Decision,
     WriteDenied,
 )
 from app.chat_uploads import (
@@ -2624,9 +2623,9 @@ async def _run_write(
 ) -> str:
     """Gate + judge + human-approve + execute one write (never writes first).
 
-    A standing chat policy can approve execution. Otherwise the runner emits
-    an ``approval_request`` and awaits the user's decision. ``execute(session)``
-    does the write and returns a short summary string.
+    Emits an ``approval_request`` and awaits the human decision; executes the
+    service call only on ``approved``. ``execute(session)`` does the write and
+    returns a short summary string.
 
     ``describe(session)``, when given, enriches the approval card with a
     concrete **before→after** description computed from the current DB state in
@@ -2786,91 +2785,71 @@ async def _run_write(
             return await refuse("the safety judge flagged this action as unsafe")
 
     proposal = replace(proposal, chat_tool_call_id=call_id)
-    # Serialize approval and execution across gated calls in the turn.
+    runtime.approvals.register(grant_id, proposal)
+
+    # Serialize gated writes (see ``ChatDataRuntime.write_lock``): hold the lock
+    # across surfacing the approval, awaiting the decision, and executing so only
+    # one approval card is outstanding at a time and the turn cannot deadlock on
+    # N concurrent grants.
     async with runtime.write_lock:
-        policy: dict[str, object] | None = None
-        if runtime.chat_admin and not runtime.mcp:
-            async with runtime.session_factory() as session:
-                rule = await chat_policies.builtin_rule(
-                    session, runtime.settings, runtime.session_id, tool
-                )
-                if rule is not None and rule.mode != "prompt":
-                    policy = chat_policies.summary(rule)
-        activity = {
-            "tool": tool,
-            "kind": "write",
-            "args": display_args,
-            **({"policy": policy} if policy else {}),
-        }
         await runtime.emit(
             {
                 "type": "tool",
-                **activity,
-                "status": "policy_approved" if policy else "start",
+                "tool": tool,
+                "kind": "write",
+                "status": "start",
+                "args": display_args,
             }
         )
-        decision_result: Decision = "approved"
-        if policy is None:
-            runtime.approvals.register(grant_id, proposal)
-            try:
-                await runtime.emit(
-                    {
-                        "type": "approval_request",
-                        "grantId": grant_id,
-                        "tool": tool,
-                        "description": description,
-                        "changes": proposal.changes,
-                        "safety_verdict": verdict.verdict,
-                        "requires_care": verdict.requires_care,
-                    }
-                )
-                decision_result = await runtime.approvals.await_decision(grant_id)
-            except asyncio.CancelledError:
-                if runtime.mcp:
-                    with CancelScope(shield=True):
-                        await runtime.audit.record_decision(
-                            call_id,
-                            human_decision="none",
-                            executed=False,
-                            terminal_status="cancelled",
-                            error_code="mcp_request_cancelled",
-                        )
-                raise
-            finally:
-                runtime.approvals.discard(grant_id)
+        await runtime.emit(
+            {
+                "type": "approval_request",
+                "grantId": grant_id,
+                "tool": tool,
+                "description": description,
+                "changes": {
+                    "columns": changes.columns,
+                    "rows": changes.rows,
+                    **(
+                        {"selectionIds": changes.selection_ids}
+                        if changes.selection_ids
+                        else {}
+                    ),
+                },
+                "safety_verdict": verdict.verdict,
+                "requires_care": verdict.requires_care,
+            }
+        )
 
+        try:
+            decision_result = await runtime.approvals.await_decision(grant_id)
+        except asyncio.CancelledError:
+            if runtime.mcp:
+                with CancelScope(shield=True):
+                    await runtime.audit.record_decision(
+                        call_id,
+                        human_decision="none",
+                        executed=False,
+                        terminal_status="cancelled",
+                        error_code="mcp_request_cancelled",
+                    )
+            raise
         decision = (
             decision_result.decision
             if isinstance(decision_result, ApprovalDecision)
             else decision_result
         )
-        selection_audit: dict[str, object] | None = policy
-        approval_source = "policy_approval" if policy else "approval"
+        selection_audit: dict[str, object] | None = None
         if decision == "approved" and isinstance(decision_result, ApprovalDecision):
             if apply_selection is None or decision_result.selection_ids is None:
                 decision = "invalid_selection"
             else:
                 selection_audit = await apply_selection(decision_result.selection_ids)
         if decision == "approved":
-            atomic = runtime.mcp or review is not None or policy is not None
+            atomic = runtime.mcp or review is not None
             try:
                 async with runtime.approved_write_session(atomic=atomic) as session:
                     await runtime.lock_active_turn(session)
-                    if policy is not None:
-                        rule = await chat_policies.builtin_rule(
-                            session, runtime.settings, runtime.session_id, tool
-                        )
-                        if (
-                            rule is None
-                            or chat_policies.summary(rule) != policy
-                            or not await chat_policies.active(
-                                session, runtime.session_id, runtime.turn_id
-                            )
-                        ):
-                            raise ChatTurnAborted(
-                                "builtin_policy_changed",
-                                "The tool policy or Data access changed. Start a new turn.",
-                            )
                     if review is not None:
                         try:
                             current_review = await review(session)
@@ -2882,38 +2861,39 @@ async def _run_write(
                     if atomic:
                         await runtime.audit.record_decision(
                             call_id,
-                            human_decision=approval_source,
+                            human_decision="approval",
                             executed=True,
                             terminal_status="succeeded",
                             approval_selection=selection_audit,
                             session=session,
                         )
-            except ChatTurnAborted as exc:
+            except ChatTurnAborted:
                 await runtime.audit.record_decision(
                     call_id,
                     human_decision="cancelled",
                     executed=False,
                     terminal_status="cancelled",
-                    error_code=exc.error_code,
+                    error_code="user_cancelled",
                 )
                 raise
             except Exception as exc:  # noqa: BLE001
                 await runtime.audit.record_decision(
                     call_id,
-                    human_decision=approval_source,
+                    human_decision="approval",
                     executed=False,
                     terminal_status="failed",
                     error_code=type(exc).__name__,
-                    approval_selection=selection_audit,
                 )
                 await runtime.emit(
                     {
                         "type": "tool_result",
-                        **activity,
-                        **({"grantId": grant_id} if policy is None else {}),
+                        "tool": tool,
+                        "kind": "write",
+                        "grantId": grant_id,
                         "ok": False,
                         "approved": True,
                         "error": str(exc),
+                        "args": display_args,
                     }
                 )
                 runtime.unapplied_writes.append(f"{tool} failed")
@@ -2921,7 +2901,7 @@ async def _run_write(
             if not atomic:
                 await runtime.audit.record_decision(
                     call_id,
-                    human_decision=approval_source,
+                    human_decision="approval",
                     executed=True,
                     terminal_status="succeeded",
                     approval_selection=selection_audit,
@@ -2938,10 +2918,12 @@ async def _run_write(
             await runtime.emit(
                 {
                     "type": "tool_result",
-                    **activity,
-                    **({"grantId": grant_id} if policy is None else {}),
+                    "tool": tool,
+                    "kind": "write",
+                    "grantId": grant_id,
                     "ok": True,
                     "approved": True,
+                    "args": display_args,
                     "write_outcome": outcome,
                 }
             )

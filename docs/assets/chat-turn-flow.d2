@@ -10,11 +10,7 @@ write: "apply only approved targets\nall selected add/remove operations in one t
 verify: "verify each selected target label"
 answer: "final answer + persisted activity\nstate actual verified outcome" { shape: oval }
 msg -> claim
-recall: "Admin with Data access: select approved playbook in scope" { shape: diamond }
-pause: "ask for scope or repair when a reference is unavailable" { shape: oval }
-claim -> recall
-recall -> pause: "ambiguous or stale"
-recall -> agent: "approved guidance or ordinary chat"
+claim -> agent
 agent -> answer: "read or review only"
 agent -> propose: "requested batch mutation"
 propose -> approve

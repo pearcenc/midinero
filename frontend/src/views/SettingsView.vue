@@ -31,8 +31,6 @@ import TitleBarActions from '@/components/TitleBarActions.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import SettingField from '@/components/SettingField.vue'
 import CodexSignInPanel from '@/components/CodexSignInPanel.vue'
-import ChatMcpSettingsPanel from '@/components/ChatMcpSettingsPanel.vue'
-import PlaybookSettingsPanel from '@/components/PlaybookSettingsPanel.vue'
 import McpSettingsPanel from '@/components/McpSettingsPanel.vue'
 import ModelSourcesPanel from '@/components/ModelSourcesPanel.vue'
 import { settingChoices } from '@/utils/modelChoices'
@@ -69,8 +67,6 @@ const SETTINGS_TABS = [
   { key: 'general', label: 'General' },
   { key: 'models', label: 'AI Models and API' },
   { key: 'ai', label: 'AI Capabilities' },
-  { key: 'chat-mcp', label: 'Chat MCP', writeOnly: true },
-  { key: 'playbooks', label: 'Playbooks' },
   { key: 'advanced', label: 'AI Advanced' },
   { key: 'imports', label: 'Imports', writeOnly: true },
   { key: 'labels', label: 'Labels' },
@@ -698,29 +694,6 @@ async function confirmDelete() {
             @save="saveSetting"
           />
         </div>
-      </section>
-
-      <section
-        v-if="activeTab === 'playbooks'"
-        id="settings-panel-playbooks"
-        class="mn-card"
-        role="tabpanel"
-        aria-labelledby="settings-tab-playbooks"
-        tabindex="0"
-      >
-        <PlaybookSettingsPanel />
-      </section>
-
-      <section
-        v-if="activeTab === 'chat-mcp'"
-        id="settings-panel-chat-mcp"
-        class="mn-card"
-        role="tabpanel"
-        aria-labelledby="settings-tab-chat-mcp"
-        data-test="settings-panel-chat-mcp"
-        tabindex="0"
-      >
-        <ChatMcpSettingsPanel />
       </section>
 
       <section

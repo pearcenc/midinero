@@ -41,7 +41,6 @@ from app.api import (
     ledger,
     ledger_search,
     payees,
-    playbooks,
     recurring,
     reports,
 )
@@ -211,7 +210,6 @@ app.include_router(backups.router)
 app.include_router(budget.router)
 app.include_router(chat.router)
 app.include_router(chat_uploads.router)
-app.include_router(playbooks.router)
 app.include_router(forecast.router)
 app.include_router(identity.router)
 app.include_router(import_money.router)

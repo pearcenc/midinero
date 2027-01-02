@@ -50,14 +50,4 @@ MIDINERO_DATABASE_URL="$TEST_URL" \
 MIDINERO_SETTINGS_FILE="$TEST_SETTINGS" \
 MIDINERO_DISPOSABLE_ONLY=1 \
 MIDINERO_DESKTOP_TEST_DB="$APP_DIR/bundle.test.db" \
-  pnpm test:e2e "$@" || {
-    result=$?
-    BACKEND_LOG="$APP_DIR/logs/backend.log"
-    if [ -f "$BACKEND_LOG" ]; then
-      echo "> copied-bundle backend log (last 300 lines)" >&2
-      tail -n 300 "$BACKEND_LOG" >&2 || true
-    fi
-    echo "> available space for the copied bundle and its data" >&2
-    df -h "$WORK" >&2 || true
-    exit "$result"
-  }
+  pnpm test:e2e "$@"
